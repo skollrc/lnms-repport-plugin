@@ -47,6 +47,9 @@ class ReportGeneratorService
         $verifyTls      = (bool) ($this->config['verify_tls'] ?? true);
         $ports          = is_array($task['ports'] ?? null) ? $task['ports'] : [];
         $includeSla     = ! empty($task['include_sla']);
+        $includeInfra   = (bool) ($task['include_device_summary'] ?? true)
+            || (bool) ($task['include_port_errors'] ?? true)
+            || (bool) ($task['include_routing'] ?? true);
         $slaWindow      = (string) ($task['sla_window'] ?? '90d');
         $slaWorstLimit  = max(5, min(100, (int) ($task['sla_worst_limit'] ?? 15)));
         $receiver       = (string) ($task['receiver_email'] ?? '');
@@ -57,7 +60,7 @@ class ReportGeneratorService
         $imgHeight      = max(100, min(1000, (int) ($task['img_height'] ?? 225)));
         $layoutColumns  = ((int) ($task['layout_columns'] ?? 1) === 2) ? 2 : 1;
 
-        if (empty($ports) && ! $includeSla) {
+        if (empty($ports) && ! $includeSla && ! $includeInfra) {
             return [
                 'success' => false,
                 'message' => 'This task has neither monitored ports nor SLA Availability summary enabled.',
@@ -134,7 +137,19 @@ class ReportGeneratorService
 
         $slaData = $includeSla ? $this->availabilityService->getSummary() : null;
 
-        if (empty($fetchedCharts) && ! $slaData) {
+        $infraHtml = '';
+        if ($includeInfra) {
+            $publicBaseUrl = $librenmsUrl;
+            if (class_exists(\App\Facades\LibrenmsConfig::class)) {
+                $cfgBase = (string) \App\Facades\LibrenmsConfig::get('base_url');
+                if ($cfgBase !== '') {
+                    $publicBaseUrl = rtrim($cfgBase, '/');
+                }
+            }
+            $infraHtml = (new InfraReportService())->renderHtmlBlocks($task, $publicBaseUrl);
+        }
+
+        if (empty($fetchedCharts) && ! $slaData && $infraHtml === '') {
             return [
                 'success' => false,
                 'message' => 'No valid port graphs could be retrieved from LibreNMS API.',
@@ -149,7 +164,8 @@ class ReportGeneratorService
             $isPreview,
             $slaData,
             $slaWindow,
-            $slaWorstLimit
+            $slaWorstLimit,
+            $infraHtml
         );
 
         if ($isPreview) {
@@ -287,7 +303,8 @@ class ReportGeneratorService
         bool $isPreview,
         ?array $slaData,
         string $slaWindow,
-        int $slaWorstLimit
+        int $slaWorstLimit,
+        string $infraHtml = ''
     ): string {
         $safeSubject = htmlspecialchars($subject, ENT_QUOTES, 'UTF-8');
         $tableWidth  = $columns === 2 ? 1240 : 740;
@@ -304,6 +321,10 @@ class ReportGeneratorService
 
         if ($slaData !== null) {
             $html .= $this->buildSlaHtmlSection($slaData, $slaWindow, $slaWorstLimit, $tableWidth);
+        }
+
+        if ($infraHtml !== '') {
+            $html .= $infraHtml;
         }
 
         if (! empty($charts)) {

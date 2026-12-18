@@ -95,6 +95,15 @@
                                         @if(!empty($task['include_sla']))
                                             <span class="label label-info">+ SLA ({{ $task['sla_window'] }})</span>
                                         @endif
+                                        @if($task['include_device_summary'] ?? true)
+                                            <span class="label label-primary">+ Devices</span>
+                                        @endif
+                                        @if($task['include_port_errors'] ?? true)
+                                            <span class="label label-warning">+ Port Errors</span>
+                                        @endif
+                                        @if($task['include_routing'] ?? true)
+                                            <span class="label label-success">+ Routing</span>
+                                        @endif
                                     </td>
                                     <td style="vertical-align: middle; font-size: 12px;">
                                         @if(!empty($task['last_run_at']))
@@ -529,6 +538,35 @@
                                             <label>Graph Render Height (px)</label>
                                             <input type="number" class="form-control" name="img_height" value="{{ $currentTask['img_height'] ?? 225 }}" min="100" max="1000">
                                         </div>
+                                    </div>
+                                </div>
+
+                                <!-- Infrastructure, Port Errors & Routing Blocks -->
+                                <div style="background-color: #f4f6f9; border: 1px solid #d2d6de; padding: 14px; border-radius: 4px; margin-bottom: 15px;">
+                                    <div style="font-weight: bold; color: #333; margin-bottom: 8px;">
+                                        <i class="fa fa-sitemap"></i> Infrastructure &amp; Network Health Blocks
+                                    </div>
+                                    <div class="checkbox" style="margin-top: 4px;">
+                                        <label>
+                                            <input type="checkbox" name="include_device_summary" value="1" {{ ($currentTask['include_device_summary'] ?? true) ? 'checked' : '' }}>
+                                            <strong>Device Summary by Type</strong> (Up / Warn / Down + Down hosts list)
+                                        </label>
+                                    </div>
+                                    <div class="checkbox" style="margin-top: 4px;">
+                                        <label>
+                                            <input type="checkbox" name="include_port_errors" value="1" {{ ($currentTask['include_port_errors'] ?? true) ? 'checked' : '' }}>
+                                            <strong>Active Port Errors</strong> (Top ports with In/Out error rate &gt; 0)
+                                        </label>
+                                    </div>
+                                    <div class="form-inline" style="margin: 4px 0 8px 20px;">
+                                        <label style="font-weight: normal; font-size: 12px; margin-right: 6px;">Max error ports shown:</label>
+                                        <input type="number" class="form-control input-sm" name="port_errors_limit" min="5" max="100" value="{{ (int)($currentTask['port_errors_limit'] ?? 15) }}" style="width: 80px;">
+                                    </div>
+                                    <div class="checkbox" style="margin-bottom: 0;">
+                                        <label>
+                                            <input type="checkbox" name="include_routing" value="1" {{ ($currentTask['include_routing'] ?? true) ? 'checked' : '' }}>
+                                            <strong>Routing Health</strong> (BGP non-established/flapped peers, OSPF/OSPFv3 &amp; VRFs)
+                                        </label>
                                     </div>
                                 </div>
 
