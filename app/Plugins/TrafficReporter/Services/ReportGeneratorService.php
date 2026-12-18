@@ -10,110 +10,108 @@ class ReportGeneratorService
     protected array $config;
     protected array $librenmsMail;
     protected AvailabilityService $availabilityService;
+    protected InfraReportService $infraReportService;
+    protected ArchiveService $archiveService;
 
-    public function __construct(array $config, array $librenmsMail, AvailabilityService $availabilityService)
-    {
-        $this->config = $config;
-        $this->librenmsMail = $librenmsMail;
-        $this->availabilityService = $availabilityService;
-    }
-
-    public function detectRasterSubtype(string $bytes): ?string
-    {
-        if (str_starts_with($bytes, "\x89PNG\r\n\x1a\n")) {
-            return 'png';
-        }
-        if (str_starts_with($bytes, "\xff\xd8\xff")) {
-            return 'jpeg';
-        }
-        if (str_starts_with($bytes, 'GIF87a') || str_starts_with($bytes, 'GIF89a')) {
-            return 'gif';
-        }
-        return null;
-    }
-
-    public function generateCid(string $domain = 'librenms.local'): string
-    {
-        return 'chart_' . bin2hex(random_bytes(12)) . '@' . $domain;
+    public function __construct(
+        array $config,
+        ?AvailabilityService $availabilityService = null,
+        ?InfraReportService $infraReportService = null,
+        ?ArchiveService $archiveService = null
+    ) {
+        $this->config              = $config;
+        $this->availabilityService = $availabilityService ?: new AvailabilityService();
+        $this->infraReportService  = $infraReportService ?: new InfraReportService();
+        $this->archiveService      = $archiveService ?: new ArchiveService();
+        $this->librenmsMail        = $this->loadLibreNmsMailConfig();
     }
 
     /**
-     * Generate HTML preview or send the report email (Traffic charts + optional SLA section).
+     * Generate HTML preview, archive-only snapshot, or send the report email.
      */
-    public function generateAndSend(array $task, bool $isPreview = false): array
+    public function generateAndSend(array $task, bool $isPreview = false, bool $archiveOnly = false): array
     {
-        $librenmsUrl    = rtrim((string) ($this->config['librenms_url'] ?? 'http://127.0.0.1'), '/');
-        $apiToken       = (string) ($this->config['api_token'] ?? '');
-        $verifyTls      = (bool) ($this->config['verify_tls'] ?? true);
-        $ports          = is_array($task['ports'] ?? null) ? $task['ports'] : [];
-        $includeSla     = ! empty($task['include_sla']);
-        $includeInfra   = (bool) ($task['include_device_summary'] ?? true)
-            || (bool) ($task['include_port_errors'] ?? true)
-            || (bool) ($task['include_routing'] ?? true);
-        $slaWindow      = (string) ($task['sla_window'] ?? '90d');
-        $slaWorstLimit  = max(5, min(100, (int) ($task['sla_worst_limit'] ?? 15)));
-        $receiver       = (string) ($task['receiver_email'] ?? '');
-        $subject        = (string) ($task['subject'] ?? 'LibreNMS Traffic & SLA Report');
-        $fromTime       = (string) ($task['from_time'] ?? '-24h');
-        $toTime         = (string) ($task['to_time'] ?? 'now');
-        $imgWidth       = max(300, min(2000, (int) ($task['img_width'] ?? 900)));
-        $imgHeight      = max(100, min(1000, (int) ($task['img_height'] ?? 225)));
-        $layoutColumns  = ((int) ($task['layout_columns'] ?? 1) === 2) ? 2 : 1;
+        $librenmsUrl   = rtrim((string) ($this->config['librenms_url'] ?? 'http://127.0.0.1'), '/');
+        $apiToken      = (string) ($this->config['api_token'] ?? '');
+        $verifyTls     = (bool) ($this->config['verify_tls'] ?? true);
+        $ports         = is_array($task['ports'] ?? null) ? $task['ports'] : [];
+        $pinnedGraphs  = is_array($task['pinned_graphs'] ?? null) ? $task['pinned_graphs'] : [];
+        $includeSla    = ! empty($task['include_sla']);
+        $slaWindow     = (string) ($task['sla_window'] ?? '30d');
+        $slaWorstLimit = max(5, min(100, (int) ($task['sla_worst_limit'] ?? 15)));
+        $receiver      = (string) ($task['receiver_email'] ?? '');
+        $subject       = (string) ($task['subject'] ?? 'LibreNMS Infrastructure Report');
+        $fromTime      = (string) ($task['from_time'] ?? '-24h');
+        $toTime        = (string) ($task['to_time'] ?? 'now');
+        $imgWidth      = max(300, min(2000, (int) ($task['img_width'] ?? 900)));
+        $imgHeight     = max(100, min(1000, (int) ($task['img_height'] ?? 225)));
+        $layoutColumns = ((int) ($task['layout_columns'] ?? 1) === 2) ? 2 : 1;
 
-        if (empty($ports) && ! $includeSla && ! $includeInfra) {
+        $includeInfra = ! empty($task['include_kpi_banner'])
+            || ! empty($task['include_device_summary'])
+            || ! empty($task['include_port_errors'])
+            || ! empty($task['include_port_saturation'])
+            || ! empty($task['include_routing'])
+            || ! empty($task['include_system_health'])
+            || ! empty($task['include_power_ups'])
+            || ! empty($task['include_security_wifi']);
+
+        if (empty($ports) && empty($pinnedGraphs) && ! $includeSla && ! $includeInfra) {
             return [
                 'success' => false,
-                'message' => 'This task has neither monitored ports nor SLA Availability summary enabled.',
+                'message' => 'This task has no enabled report sections, ports, or pinned graphs.',
             ];
         }
 
-        if (! empty($ports) && $apiToken === '') {
+        if ((! empty($ports) || ! empty($pinnedGraphs)) && $apiToken === '') {
             return [
                 'success' => false,
-                'message' => 'LibreNMS API Token is missing in Global Settings (required to fetch port graphs).',
+                'message' => 'LibreNMS API Token is missing in Global Settings (required to fetch graphs).',
             ];
         }
+
+        $queryParams = http_build_query([
+            'from'   => $fromTime,
+            'to'     => $toTime,
+            'width'  => $imgWidth,
+            'height' => $imgHeight,
+        ]);
 
         $fetchedCharts = [];
-        $logs = [];
+        $logs          = [];
 
+        // 1. Fetch pinned Port traffic/error graphs
         foreach ($ports as $port) {
             $portId = (int) ($port['id'] ?? 0);
             if ($portId <= 0) {
                 continue;
             }
-            $desc1 = (string) ($port['desc1'] ?? "Port {$portId}");
-            $desc2 = trim((string) ($port['desc2'] ?? ''));
-            $title = $desc2 !== '' ? "{$desc1} ({$desc2})" : $desc1;
+            $desc1     = (string) ($port['desc1'] ?? "Port {$portId}");
+            $desc2     = trim((string) ($port['desc2'] ?? ''));
+            $graphType = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) ($port['graph_type'] ?? 'port_bits')) ?: 'port_bits';
+            $title     = $desc2 !== '' ? "{$desc1} ({$desc2})" : $desc1;
 
             try {
-                $infoUrl = "{$librenmsUrl}/api/v0/ports/{$portId}";
+                $infoUrl  = "{$librenmsUrl}/api/v0/ports/{$portId}";
                 $infoData = $this->httpGetJson($infoUrl, $apiToken, $verifyTls);
                 if (! $infoData || empty($infoData['port'][0])) {
                     $logs[] = "Port {$portId}: metadata lookup returned empty.";
                     continue;
                 }
 
-                $portInfo = $infoData['port'][0];
-                $deviceId = (int) ($portInfo['device_id'] ?? 0);
+                $portInfo  = $infoData['port'][0];
+                $deviceId  = (int) ($portInfo['device_id'] ?? 0);
                 $ifNameRaw = (string) ($portInfo['ifName'] ?? '');
                 $ifNameEnc = rawurlencode($ifNameRaw);
 
-                $queryParams = http_build_query([
-                    'from'   => $fromTime,
-                    'to'     => $toTime,
-                    'width'  => $imgWidth,
-                    'height' => $imgHeight,
-                ]);
-
-                $graphUrl = "{$librenmsUrl}/api/v0/devices/{$deviceId}/ports/{$portId}/port_bits?{$queryParams}";
+                $graphUrl = "{$librenmsUrl}/api/v0/devices/{$deviceId}/ports/{$portId}/{$graphType}?{$queryParams}";
                 $imgBytes = $this->httpGetRaw($graphUrl, $apiToken, $verifyTls);
                 $subtype  = $imgBytes ? $this->detectRasterSubtype($imgBytes) : null;
 
                 if (! $subtype && $ifNameEnc !== '') {
-                    $graphUrlAlt = "{$librenmsUrl}/api/v0/devices/{$deviceId}/ports/{$ifNameEnc}/port_bits?{$queryParams}";
-                    $imgBytes = $this->httpGetRaw($graphUrlAlt, $apiToken, $verifyTls);
-                    $subtype  = $imgBytes ? $this->detectRasterSubtype($imgBytes) : null;
+                    $graphUrlAlt = "{$librenmsUrl}/api/v0/devices/{$deviceId}/ports/{$ifNameEnc}/{$graphType}?{$queryParams}";
+                    $imgBytes    = $this->httpGetRaw($graphUrlAlt, $apiToken, $verifyTls);
+                    $subtype     = $imgBytes ? $this->detectRasterSubtype($imgBytes) : null;
                 }
 
                 if ($imgBytes && $subtype) {
@@ -123,57 +121,109 @@ class ReportGeneratorService
                         'bytes'   => $imgBytes,
                         'subtype' => $subtype,
                     ];
-                    $kb = round(strlen($imgBytes) / 1024, 1);
-                    $logs[] = "Port {$portId} ({$ifNameRaw}): fetched [{$subtype}, {$kb} KB]";
+                    $kb     = round(strlen($imgBytes) / 1024, 1);
+                    $logs[] = "Port {$portId} ({$ifNameRaw}) [{$graphType}]: fetched [{$subtype}, {$kb} KB]";
                 } else {
-                    $logs[] = "Port {$portId} ({$ifNameRaw}): graph fetch failed or returned non-image response.";
+                    $logs[] = "Port {$portId} ({$ifNameRaw}): graph fetch failed or non-image response.";
                 }
             } catch (Exception $e) {
                 $logs[] = "Port {$portId}: exception ({$e->getMessage()})";
             }
 
-            usleep(150000);
+            usleep(120000);
         }
 
-        $slaData = $includeSla ? $this->availabilityService->getSummary() : null;
+        // 2. Fetch pinned Device graphs (e.g. device_panos_sessions, device_wireless_clients, device_load)
+        foreach ($pinnedGraphs as $pg) {
+            $deviceId  = (int) ($pg['device_id'] ?? 0);
+            $hostname  = trim((string) ($pg['hostname'] ?? ''));
+            $rawGraph  = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) ($pg['graph'] ?? ''));
+            $label     = trim((string) ($pg['label'] ?? ''));
+            if (($deviceId <= 0 && $hostname === '') || $rawGraph === '') {
+                continue;
+            }
+
+            $graphName = $this->normalizeDeviceGraphName($rawGraph);
+            $target    = $deviceId > 0 ? (string) $deviceId : rawurlencode($hostname);
+            $title     = $label !== '' ? $label : (($hostname ?: "Device {$deviceId}") . " — {$graphName}");
+
+            try {
+                $graphUrl = "{$librenmsUrl}/api/v0/devices/{$target}/{$graphName}?{$queryParams}";
+                $imgBytes = $this->httpGetRaw($graphUrl, $apiToken, $verifyTls);
+                $subtype  = $imgBytes ? $this->detectRasterSubtype($imgBytes) : null;
+
+                if (! $subtype && $hostname !== '' && $deviceId > 0) {
+                    $graphUrlAlt = "{$librenmsUrl}/api/v0/devices/" . rawurlencode($hostname) . "/{$graphName}?{$queryParams}";
+                    $imgBytes    = $this->httpGetRaw($graphUrlAlt, $apiToken, $verifyTls);
+                    $subtype     = $imgBytes ? $this->detectRasterSubtype($imgBytes) : null;
+                }
+
+                if ($imgBytes && $subtype) {
+                    $fetchedCharts[] = [
+                        'title'   => $title,
+                        'cid'     => $this->generateCid(),
+                        'bytes'   => $imgBytes,
+                        'subtype' => $subtype,
+                    ];
+                    $kb     = round(strlen($imgBytes) / 1024, 1);
+                    $logs[] = "Device {$target} ({$graphName}): fetched [{$subtype}, {$kb} KB]";
+                } else {
+                    $logs[] = "Device {$target} ({$graphName}): graph unavailable or non-image response.";
+                }
+            } catch (Exception $e) {
+                $logs[] = "Device {$target} ({$graphName}): exception ({$e->getMessage()})";
+            }
+
+            usleep(120000);
+        }
+
+        // 3. Availability / SLA Summary (with production scope filters)
+        $slaData = null;
+        if ($includeSla) {
+            $slaData = $this->availabilityService->getSummary([
+                'exclude_regex'      => (string) ($task['exclude_regex'] ?? ''),
+                'exclude_stale_days' => (int) ($task['exclude_stale_days'] ?? 30),
+            ]);
+        }
+
+        // 4. KPIs, Delta vs Previous Snapshot, and Modular Infra Sections
+        $publicBaseUrl = $this->resolvePublicBaseUrl($librenmsUrl);
+        $prevSnap      = ! empty($task['id']) ? $this->archiveService->getLatestSnapshotForTask((string) $task['id']) : null;
+        $previousKpis  = is_array($prevSnap['kpis'] ?? null) ? $prevSnap['kpis'] : null;
+        $currentKpis   = $this->infraReportService->extractKpis($task, $slaData);
 
         $infraHtml = '';
         if ($includeInfra) {
-            $publicBaseUrl = $librenmsUrl;
-            if (class_exists(\App\Facades\LibrenmsConfig::class)) {
-                $cfgBase = (string) \App\Facades\LibrenmsConfig::get('base_url');
-                if ($cfgBase !== '') {
-                    $publicBaseUrl = rtrim($cfgBase, '/');
-                }
-            }
-            $infraHtml = (new InfraReportService())->renderHtmlBlocks($task, $publicBaseUrl);
+            $infraHtml = $this->infraReportService->renderHtmlBlocks($task, $publicBaseUrl, $previousKpis, $currentKpis);
         }
 
-        if (empty($fetchedCharts) && ! $slaData && $infraHtml === '') {
+        if (empty($fetchedCharts) && $slaData === null && $infraHtml === '') {
             return [
                 'success' => false,
-                'message' => 'No valid port graphs could be retrieved from LibreNMS API.',
+                'message' => 'No report content could be generated.',
                 'logs'    => $logs,
             ];
         }
 
-        $htmlBody = $this->buildHtmlReport(
-            $subject,
-            $fetchedCharts,
-            $layoutColumns,
-            $isPreview,
-            $slaData,
-            $slaWindow,
-            $slaWorstLimit,
-            $infraHtml
-        );
+        $stripDomain = (string) ($task['strip_domain'] ?? '');
+        $archiveHtml = $this->buildHtmlReport($subject, $task, $fetchedCharts, $layoutColumns, true, $slaData, $slaWindow, $slaWorstLimit, $infraHtml, $stripDomain);
 
         if ($isPreview) {
             return [
                 'success' => true,
                 'message' => 'Preview generated.',
-                'html'    => $htmlBody,
+                'html'    => $archiveHtml,
                 'logs'    => $logs,
+            ];
+        }
+
+        if ($archiveOnly) {
+            $meta = $this->archiveService->saveSnapshot($task, $archiveHtml, $currentKpis, 'archived_only');
+            return [
+                'success'    => $meta !== null,
+                'message'    => $meta ? "Snapshot archived ({$meta['id']})." : 'Failed to write snapshot to archive directory.',
+                'archive_id' => $meta['id'] ?? null,
+                'logs'       => $logs,
             ];
         }
 
@@ -185,11 +235,57 @@ class ReportGeneratorService
             ];
         }
 
-        $plainText = $this->buildPlainTextAlternative($subject, $fetchedCharts, $slaData, $slaWindow);
-        $mailRes = $this->sendCompatibleMail($receiver, $subject, $htmlBody, $plainText, $fetchedCharts);
+        $emailHtml = $this->buildHtmlReport($subject, $task, $fetchedCharts, $layoutColumns, false, $slaData, $slaWindow, $slaWorstLimit, $infraHtml, $stripDomain);
+        $plainText = $this->buildPlainTextAlternative($subject, $fetchedCharts, $slaData, $slaWindow, $currentKpis);
+        $mailRes   = $this->sendCompatibleMail($receiver, $subject, $emailHtml, $plainText, $fetchedCharts);
+
+        if (! empty($task['archive_on_run'])) {
+            $status = ! empty($mailRes['success']) ? 'sent' : 'failed';
+            $meta   = $this->archiveService->saveSnapshot($task, $archiveHtml, $currentKpis, $status);
+            if ($meta) {
+                $mailRes['archive_id'] = $meta['id'];
+                $logs[]                = "Archived snapshot: {$meta['id']} ({$status})";
+            }
+        }
+
         $mailRes['logs'] = array_merge($logs, [$mailRes['message']]);
 
         return $mailRes;
+    }
+
+    /**
+     * Resend an archived HTML snapshot via email, converting inline base64 images to CID attachments.
+     */
+    public function resendArchivedHtml(string $receiver, string $subject, string $archivedHtml): array
+    {
+        if (trim($receiver) === '') {
+            return ['success' => false, 'message' => 'No recipient email address provided.'];
+        }
+
+        $charts   = [];
+        $cidHtml  = preg_replace_callback(
+            '/src="data:image\/(png|jpeg|jpg|gif|webp);base64,([A-Za-z0-9+\/=]+)"/i',
+            function (array $m) use (&$charts): string {
+                $subtype = strtolower($m[1]) === 'jpg' ? 'jpeg' : strtolower($m[1]);
+                $bytes   = base64_decode($m[2], true);
+                if ($bytes === false || $bytes === '') {
+                    return $m[0];
+                }
+                $cid      = $this->generateCid();
+                $charts[] = [
+                    'title'   => 'Archived Chart',
+                    'cid'     => $cid,
+                    'bytes'   => $bytes,
+                    'subtype' => $subtype,
+                ];
+                return 'src="cid:' . $cid . '"';
+            },
+            $archivedHtml
+        ) ?: $archivedHtml;
+
+        $plain = "{$subject}\n\nResent from LibreNMS TrafficReporter Report Center at " . date('Y-m-d H:i:s') . ".\nOpen this message in an HTML-capable email client.";
+
+        return $this->sendCompatibleMail($receiver, $subject, $cidHtml, $plain, $charts);
     }
 
     protected function formatPct(?float $val): string
@@ -197,168 +293,169 @@ class ReportGeneratorService
         return $val === null ? 'N/A' : number_format($val, 3) . '%';
     }
 
-    protected function badgeColor(?float $val): string
+    protected function buildSlaHtmlSection(array $slaData, string $slaWindow, int $worstLimit, int $tableWidth, string $stripDomain = ''): string
     {
-        if ($val === null) {
-            return '#7f8c8d';
+        $g        = $slaData['global'];
+        $focusVal = $g[$slaWindow] ?? $g['90d'] ?? null;
+        $exclNote = [];
+        if (! empty($slaData['excluded_count'])) {
+            $exclNote[] = (int) $slaData['excluded_count'] . ' regex-excluded';
         }
-        if ($val >= 99.9) {
-            return '#1e8449';
+        if (! empty($slaData['stale_down_count'])) {
+            $exclNote[] = (int) $slaData['stale_down_count'] . ' stale-down excluded';
         }
-        if ($val >= 99.0) {
-            return '#d68910';
+        $scopeMeta = $exclNote ? ' | Scope filter: ' . implode(', ', $exclNote) : '';
+
+        $html = '<div style="margin:20px 0;font-family:Segoe UI,Arial,sans-serif;">';
+        $html .= '<h2 style="margin:0 0 10px 0;font-size:17px;text-align:left;color:#1f2937;border-bottom:2px solid #0284c7;padding-bottom:6px;">';
+        $html .= 'IT Infrastructure SLA &amp; Availability (' . (int) $slaData['device_count'] . ' Prod Devices: ' . (int) $slaData['up_count'] . ' Up / ' . (int) $slaData['down_count'] . ' Down)';
+        $html .= '</h2>';
+        if ($scopeMeta !== '') {
+            $html .= '<div style="font-size:11px;color:#64748b;margin:-6px 0 10px 0;">' . htmlspecialchars(ltrim($scopeMeta, ' |'), ENT_QUOTES, 'UTF-8') . '</div>';
         }
-        return '#c0392b';
-    }
 
-    protected function buildSlaHtmlSection(array $sla, string $primaryWindow, int $worstLimit, int $tableWidth): string
-    {
-        $g = $sla['global'];
-        $primaryVal = $g[$primaryWindow] ?? $g['30d'] ?? null;
-        $primaryColor = $this->badgeColor($primaryVal);
+        // Global KPI Strip
+        $html .= '<table width="100%" cellpadding="7" cellspacing="0" style="border-collapse:collapse;margin-bottom:14px;border:1px solid #cbd5e1;font-size:12px;text-align:center;">';
+        $html .= '<tr style="background:#f1f5f9;color:#334155;font-weight:bold;">';
+        $html .= '<td>Focus (' . htmlspecialchars($slaWindow, ENT_QUOTES, 'UTF-8') . ')</td><td>24h</td><td>7d</td><td>30d</td><td>90d</td><td>365d</td></tr>';
+        $html .= '<tr style="font-size:15px;font-weight:bold;">';
+        $html .= '<td style="color:' . $this->slaColor($focusVal) . ';">' . $this->formatPct($focusVal) . '</td>';
+        foreach (['24h', '7d', '30d', '90d', '365d'] as $w) {
+            $html .= '<td style="color:' . $this->slaColor($g[$w] ?? null) . ';">' . $this->formatPct($g[$w] ?? null) . '</td>';
+        }
+        $html .= '</tr></table>';
 
-        $html = "<table width=\"{$tableWidth}\" align=\"center\" border=\"0\" cellpadding=\"8\" cellspacing=\"0\" style=\"width:{$tableWidth}px; margin:0 auto 22px auto; border:1px solid #dce1e5; background:#fafbfc;\">"
-            . "<tr style=\"background:#2c3e50; color:#ffffff;\">"
-            . "<td colspan=\"6\" style=\"font-size:15px; font-weight:bold; padding:10px 12px;\">"
-            . "IT Infrastructure SLA &amp; Availability Summary ({$sla['device_count']} Active Devices: {$sla['up_count']} Up / {$sla['down_count']} Down)"
-            . "</td></tr>"
-            . "<tr style=\"background:#ecf0f1; font-size:12px; font-weight:bold; text-align:center;\">"
-            . "<td>Global IT Focus ({$primaryWindow})</td><td>Last 24h</td><td>Last 7d</td><td>Last 30d</td><td>Last 90d</td><td>Last 365d</td>"
-            . "</tr>"
-            . "<tr style=\"text-align:center; font-size:14px; font-weight:bold; background:#ffffff;\">"
-            . "<td style=\"color:{$primaryColor}; font-size:16px;\">{$this->formatPct($primaryVal)}</td>"
-            . "<td>{$this->formatPct($g['24h'])}</td>"
-            . "<td>{$this->formatPct($g['7d'])}</td>"
-            . "<td>{$this->formatPct($g['30d'])}</td>"
-            . "<td>{$this->formatPct($g['90d'])}</td>"
-            . "<td>{$this->formatPct($g['365d'])}</td>"
-            . "</tr></table>";
-
-        // Breakdown by Device Type & OS
-        if (! empty($sla['by_type_os'])) {
-            $html .= "<table width=\"{$tableWidth}\" align=\"center\" border=\"0\" cellpadding=\"6\" cellspacing=\"0\" style=\"width:{$tableWidth}px; margin:0 auto 22px auto; border:1px solid #dce1e5; font-size:12px;\">"
-                . "<tr style=\"background:#34495e; color:#ffffff; font-weight:bold;\">"
-                . "<td style=\"width:34%;\">Availability by Device Type / OS</td>"
-                . "<td align=\"center\">Devices</td>"
-                . "<td align=\"center\">30 Days</td>"
-                . "<td align=\"center\">90 Days</td>"
-                . "<td align=\"center\">365 Days</td>"
-                . "</tr>";
-
-            foreach ($sla['by_type_os'] as $idx => $row) {
-                $bg = ($idx % 2 === 0) ? '#ffffff' : '#f7f9fb';
-                $label = htmlspecialchars($row['group'], ENT_QUOTES, 'UTF-8');
-                $c90 = $this->badgeColor($row['availability']['90d']);
-                $html .= "<tr style=\"background:{$bg};\">"
-                    . "<td><b>{$label}</b></td>"
-                    . "<td align=\"center\">{$row['count']} ({$row['up_count']} up)</td>"
-                    . "<td align=\"center\">{$this->formatPct($row['availability']['30d'])}</td>"
-                    . "<td align=\"center\" style=\"font-weight:bold; color:{$c90};\">{$this->formatPct($row['availability']['90d'])}</td>"
-                    . "<td align=\"center\">{$this->formatPct($row['availability']['365d'])}</td>"
-                    . "</tr>";
+        // Breakdown by Device Type / OS
+        if (! empty($slaData['by_type_os'])) {
+            $html .= '<h3 style="margin:12px 0 6px 0;font-size:13px;color:#334155;">Availability by Device Type / OS</h3>';
+            $html .= '<table width="100%" cellpadding="5" cellspacing="0" style="border-collapse:collapse;font-size:12px;border:1px solid #e2e8f0;margin-bottom:14px;">';
+            $html .= '<thead><tr style="background:#f8fafc;color:#334155;text-align:left;"><th>Type / OS</th><th style="text-align:center;">Devices</th><th style="text-align:right;">30d</th><th style="text-align:right;">90d</th><th style="text-align:right;">365d</th></tr></thead><tbody>';
+            foreach ($slaData['by_type_os'] as $row) {
+                $html .= '<tr style="border-bottom:1px solid #f1f5f9;">';
+                $html .= '<td>' . htmlspecialchars((string) $row['label'], ENT_QUOTES, 'UTF-8') . '</td>';
+                $html .= '<td style="text-align:center;">' . (int) $row['total'] . ' (' . (int) $row['up'] . ' up)</td>';
+                foreach (['30d', '90d', '365d'] as $w) {
+                    $v = $row['pct'][$w] ?? null;
+                    $html .= '<td style="text-align:right;font-weight:bold;color:' . $this->slaColor($v) . ';">' . $this->formatPct($v) . '</td>';
+                }
+                $html .= '</tr>';
             }
-            $html .= "</table>";
+            $html .= '</tbody></table>';
         }
 
-        // Top Lowest-Availability Devices
-        $devicesSlice = array_slice($sla['devices'], 0, $worstLimit);
-        if (! empty($devicesSlice)) {
-            $html .= "<table width=\"{$tableWidth}\" align=\"center\" border=\"0\" cellpadding=\"6\" cellspacing=\"0\" style=\"width:{$tableWidth}px; margin:0 auto 25px auto; border:1px solid #dce1e5; font-size:12px;\">"
-                . "<tr style=\"background:#34495e; color:#ffffff; font-weight:bold;\">"
-                . "<td style=\"width:28%;\">Device (Top {$worstLimit} Lowest SLA)</td>"
-                . "<td style=\"width:18%;\">Type / OS</td>"
-                . "<td align=\"center\">Status</td>"
-                . "<td align=\"center\">30d</td>"
-                . "<td align=\"center\">90d</td>"
-                . "<td align=\"center\">365d</td>"
-                . "<td align=\"right\">90d Downtime</td>"
-                . "</tr>";
+        // Top Lowest SLA Devices
+        $worstDevices = array_slice($slaData['devices'] ?? [], 0, $worstLimit);
+        $worstDevices = array_values(array_filter($worstDevices, static fn ($d) => (($d['pct'][$slaWindow] ?? $d['pct']['90d'] ?? 100.0) < 99.999) || ((int) $d['status'] === 0)));
 
-            foreach ($devicesSlice as $idx => $d) {
-                $bg = ($idx % 2 === 0) ? '#ffffff' : '#f7f9fb';
-                $host = htmlspecialchars($d['hostname'], ENT_QUOTES, 'UTF-8');
-                $typeOs = htmlspecialchars($d['type'] . ' / ' . $d['os'], ENT_QUOTES, 'UTF-8');
-                $stColor = $d['status'] === 'up' ? '#1e8449' : '#c0392b';
-                $c90 = $this->badgeColor($d['availability']['90d']);
-                $html .= "<tr style=\"background:{$bg};\">"
-                    . "<td><b>{$host}</b></td>"
-                    . "<td>{$typeOs}</td>"
-                    . "<td align=\"center\" style=\"color:{$stColor}; font-weight:bold;\">" . strtoupper($d['status']) . "</td>"
-                    . "<td align=\"center\">{$this->formatPct($d['availability']['30d'])}</td>"
-                    . "<td align=\"center\" style=\"font-weight:bold; color:{$c90};\">{$this->formatPct($d['availability']['90d'])}</td>"
-                    . "<td align=\"center\">{$this->formatPct($d['availability']['365d'])}</td>"
-                    . "<td align=\"right\">{$d['downtime_90d_min']} min</td>"
-                    . "</tr>";
+        if (! empty($worstDevices)) {
+            $html .= '<h3 style="margin:12px 0 6px 0;font-size:13px;color:#334155;">Lowest Availability Devices (Top ' . count($worstDevices) . ')</h3>';
+            $html .= '<table width="100%" cellpadding="5" cellspacing="0" style="border-collapse:collapse;font-size:12px;border:1px solid #e2e8f0;">';
+            $html .= '<thead><tr style="background:#f8fafc;color:#334155;text-align:left;"><th>Device</th><th>Type / OS</th><th style="text-align:center;">Status</th><th style="text-align:right;">30d</th><th style="text-align:right;">90d</th><th style="text-align:right;">90d Outage</th></tr></thead><tbody>';
+            foreach ($worstDevices as $d) {
+                $host = (string) $d['hostname'];
+                if ($stripDomain !== '' && str_ends_with(strtolower($host), strtolower($stripDomain))) {
+                    $host = substr($host, 0, -strlen($stripDomain));
+                }
+                $statusBadge = ((int) $d['status'] === 1)
+                    ? '<span style="background:#16a34a;color:#fff;padding:1px 6px;border-radius:3px;font-size:10px;">UP</span>'
+                    : '<span style="background:#dc2626;color:#fff;padding:1px 6px;border-radius:3px;font-size:10px;">DOWN</span>';
+                $html .= '<tr style="border-bottom:1px solid #f1f5f9;">';
+                $html .= '<td><strong>' . htmlspecialchars($host, ENT_QUOTES, 'UTF-8') . '</strong></td>';
+                $html .= '<td>' . htmlspecialchars($d['type'] . ' / ' . $d['os'], ENT_QUOTES, 'UTF-8') . '</td>';
+                $html .= '<td style="text-align:center;">' . $statusBadge . '</td>';
+                $html .= '<td style="text-align:right;color:' . $this->slaColor($d['pct']['30d'] ?? null) . ';">' . $this->formatPct($d['pct']['30d'] ?? null) . '</td>';
+                $html .= '<td style="text-align:right;font-weight:bold;color:' . $this->slaColor($d['pct']['90d'] ?? null) . ';">' . $this->formatPct($d['pct']['90d'] ?? null) . '</td>';
+                $html .= '<td style="text-align:right;">' . number_format((float) $d['downtime_90d_min'], 1) . ' min</td>';
+                $html .= '</tr>';
             }
-            $html .= "</table>";
+            $html .= '</tbody></table>';
         }
+
+        $html .= '</div>';
 
         return $html;
     }
 
     protected function buildHtmlReport(
         string $subject,
+        array $task,
         array $charts,
         int $columns,
-        bool $isPreview,
+        bool $embedBase64,
         ?array $slaData,
         string $slaWindow,
         int $slaWorstLimit,
-        string $infraHtml = ''
+        string $infraHtml = '',
+        string $stripDomain = ''
     ): string {
         $safeSubject = htmlspecialchars($subject, ENT_QUOTES, 'UTF-8');
-        $tableWidth  = $columns === 2 ? 1240 : 740;
-        $cellWidth   = $columns === 2 ? 620 : 740;
-        $imgDisplayW = $columns === 2 ? 590 : 720;
+        $freqLabel   = strtoupper((string) ($task['frequency_profile'] ?? $task['cron_preset'] ?? 'REPORT'));
+        $tableWidth  = $columns === 2 ? 1240 : 820;
+        $cellWidth   = $columns === 2 ? 620 : 820;
+        $imgDisplayW = $columns === 2 ? 590 : 780;
+        $timestamp   = date('Y-m-d H:i:s');
 
-        $html = "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><style>
-            body { font-family: 'Segoe UI', Arial, sans-serif; background-color: #f4f6f9; color: #2c3e50; padding: 15px; margin: 0; }
-            .wrapper { width: {$tableWidth}px; margin: 0 auto; background: #ffffff; padding: 20px; border: 1px solid #e1e8ed; }
-            h2 { text-align: center; color: #1f2d3d; margin: 0 0 20px 0; font-size: 22px; }
-            .chart-title { font-size: 14px; font-weight: bold; color: #34495e; text-align: center; margin-bottom: 6px; }
-        </style></head><body>
-        <div class=\"wrapper\"><h2>{$safeSubject}</h2>";
-
-        if ($slaData !== null) {
-            $html .= $this->buildSlaHtmlSection($slaData, $slaWindow, $slaWorstLimit, $tableWidth);
-        }
+        $html = "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><title>{$safeSubject}</title><style>
+            body { font-family: 'Segoe UI', Arial, sans-serif; background-color: #f4f6f9; color: #1f2937; padding: 15px; margin: 0; }
+            .wrapper { max-width: {$tableWidth}px; margin: 0 auto; background: #ffffff; padding: 24px; border: 1px solid #e2e8f0; border-radius: 6px; }
+            .report-header { border-bottom: 2px solid #1e293b; padding-bottom: 12px; margin-bottom: 16px; }
+            .report-title { margin: 0; color: #0f172a; font-size: 21px; }
+            .report-meta { font-size: 12px; color: #64748b; margin-top: 4px; }
+            .badge-freq { display: inline-block; background: #1e40af; color: #ffffff; padding: 2px 8px; border-radius: 3px; font-size: 11px; font-weight: bold; margin-right: 8px; }
+            .chart-title { font-size: 13px; font-weight: bold; color: #334155; text-align: center; margin-bottom: 6px; }
+            @media print {
+                body { background: #ffffff; padding: 0; }
+                .wrapper { border: none; max-width: 100%; padding: 0; }
+                table { page-break-inside: auto; }
+                tr { page-break-inside: avoid; }
+            }
+        </style></head><body><div class=\"wrapper\">
+        <div class=\"report-header\">
+            <h1 class=\"report-title\"><span class=\"badge-freq\">" . htmlspecialchars($freqLabel, ENT_QUOTES, 'UTF-8') . "</span>{$safeSubject}</h1>
+            <div class=\"report-meta\">Generated at {$timestamp} | Graph Window: " . htmlspecialchars((string) ($task['from_time'] ?? '-24h') . ' -> ' . (string) ($task['to_time'] ?? 'now'), ENT_QUOTES, 'UTF-8') . "</div>
+        </div>";
 
         if ($infraHtml !== '') {
             $html .= $infraHtml;
         }
 
+        if ($slaData !== null) {
+            $html .= $this->buildSlaHtmlSection($slaData, $slaWindow, $slaWorstLimit, $tableWidth, $stripDomain);
+        }
+
         if (! empty($charts)) {
-            $html .= "<table width=\"{$tableWidth}\" align=\"center\" border=\"0\" cellpadding=\"8\" cellspacing=\"0\" style=\"width: {$tableWidth}px; margin: 0 auto; table-layout: fixed;\">";
+            $html .= '<div style="margin:22px 0;"><h2 style="margin:0 0 12px 0;font-size:17px;text-align:left;color:#1f2937;border-bottom:2px solid #2563eb;padding-bottom:6px;">Pinned Graphs (' . count($charts) . ')</h2>';
+            $html .= "<table width=\"100%\" align=\"center\" border=\"0\" cellpadding=\"8\" cellspacing=\"0\" style=\"border-collapse:collapse;table-layout:fixed;\">";
             $count = count($charts);
             for ($i = 0; $i < $count; $i += $columns) {
                 $html .= '<tr>';
                 for ($j = 0; $j < $columns; $j++) {
-                    if ($i + $j < $count) {
-                        $chart = $charts[$i + $j];
-                        $safeTitle = htmlspecialchars($chart['title'], ENT_QUOTES, 'UTF-8');
-                        $imgSrc = $isPreview
-                            ? "data:image/{$chart['subtype']};base64," . base64_encode($chart['bytes'])
-                            : "cid:{$chart['cid']}";
-                        $html .= "<td width=\"{$cellWidth}\" valign=\"top\" align=\"center\" style=\"width: {$cellWidth}px;\">"
-                            . "<div class=\"chart-title\">{$safeTitle}</div>"
-                            . "<img src=\"{$imgSrc}\" width=\"{$imgDisplayW}\" style=\"display: block; border: 1px solid #d2d6de;\">"
-                            . "</td>";
+                    $idx = $i + $j;
+                    if ($idx < $count) {
+                        $c         = $charts[$idx];
+                        $safeTitle = htmlspecialchars($c['title'], ENT_QUOTES, 'UTF-8');
+                        $src       = $embedBase64
+                            ? 'data:image/' . $c['subtype'] . ';base64,' . base64_encode($c['bytes'])
+                            : 'cid:' . $c['cid'];
+                        $html .= "<td width=\"{$cellWidth}\" valign=\"top\" align=\"center\" style=\"padding:8px;\">";
+                        $html .= "<div class=\"chart-title\">{$safeTitle}</div>";
+                        $html .= "<img src=\"{$src}\" width=\"{$imgDisplayW}\" style=\"max-width:100%;height:auto;border:1px solid #cbd5e1;border-radius:4px;\" alt=\"{$safeTitle}\" />";
+                        $html .= '</td>';
                     } else {
-                        $html .= "<td width=\"{$cellWidth}\" style=\"width: {$cellWidth}px;\"></td>";
+                        $html .= "<td width=\"{$cellWidth}\"></td>";
                     }
                 }
                 $html .= '</tr>';
             }
-            $html .= '</table>';
+            $html .= '</table></div>';
         }
 
-        $timestamp = date('Y-m-d H:i:s');
-        $html .= "<div style=\"text-align: center; font-size: 12px; color: #888; margin-top: 25px;\">Generated by LibreNMS TrafficReporter v3.0 at {$timestamp}</div></div></body></html>";
+        $html .= "<div style=\"text-align:center;font-size:11px;color:#94a3b8;margin-top:24px;border-top:1px solid #e2e8f0;padding-top:10px;\">Generated by LibreNMS TrafficReporter v4.0 at {$timestamp}</div></div></body></html>";
 
         return $html;
     }
 
-    protected function buildPlainTextAlternative(string $subject, array $charts, ?array $slaData, string $slaWindow): string
+    protected function buildPlainTextAlternative(string $subject, array $charts, ?array $slaData, string $slaWindow, array $kpis = []): string
     {
         $lines = [
             $subject,
@@ -366,18 +463,30 @@ class ReportGeneratorService
             '',
         ];
 
+        if (! empty($kpis)) {
+            $lines[] = sprintf(
+                'Summary: Devices Down=%d | Reboots<24h=%d | Port Errors=%d | BGP Down=%d | OSPF 0-Nbr=%d',
+                (int) ($kpis['devices_down'] ?? 0),
+                (int) ($kpis['devices_warn'] ?? 0),
+                (int) ($kpis['port_errors_count'] ?? 0),
+                (int) ($kpis['bgp_down'] ?? 0),
+                (int) ($kpis['ospf_zero_nbr'] ?? 0)
+            );
+            $lines[] = '';
+        }
+
         if ($slaData !== null) {
-            $g = $slaData['global'];
+            $g       = $slaData['global'];
             $lines[] = "Global IT Availability ({$slaData['device_count']} devices): "
-                . "30d=" . $this->formatPct($g['30d'])
-                . " | 90d=" . $this->formatPct($g['90d'])
-                . " | 365d=" . $this->formatPct($g['365d'])
-                . " (Focus {$slaWindow}: " . $this->formatPct($g[$slaWindow] ?? null) . ")";
+                . '30d=' . $this->formatPct($g['30d'])
+                . ' | 90d=' . $this->formatPct($g['90d'])
+                . ' | 365d=' . $this->formatPct($g['365d'])
+                . " (Focus {$slaWindow}: " . $this->formatPct($g[$slaWindow] ?? null) . ')';
             $lines[] = '';
         }
 
         if (! empty($charts)) {
-            $lines[] = 'Included Interface Traffic Charts:';
+            $lines[] = 'Included Graphs:';
             foreach ($charts as $c) {
                 $lines[] = '- ' . $c['title'];
             }
@@ -385,6 +494,7 @@ class ReportGeneratorService
         }
 
         $lines[] = 'Open this message in an HTML-capable email client to view full tables and inline RRD graphs.';
+
         return implode("\n", $lines);
     }
 
@@ -395,15 +505,15 @@ class ReportGeneratorService
         string $plainText,
         array $fetchedCharts
     ): array {
-        $mail = new PHPMailer(true);
+        $mail      = new PHPMailer(true);
         $tempFiles = [];
 
         try {
             $mode = (string) ($this->config['mail_mode'] ?? 'librenms');
 
             if ($mode === 'librenms') {
-                $lnms = $this->librenmsMail;
-                $backend = (string) ($lnms['backend'] ?? 'mail');
+                $lnms      = $this->librenmsMail;
+                $backend   = (string) ($lnms['backend'] ?? 'mail');
                 $fromEmail = (string) ($lnms['from_email'] ?: ($this->config['from_email'] ?? 'librenms@localhost'));
                 $fromName  = (string) ($lnms['from_name'] ?: 'LibreNMS');
 
@@ -428,7 +538,7 @@ class ReportGeneratorService
                 }
             } elseif ($mode === 'local') {
                 $fromEmail = (string) ($this->config['from_email'] ?? 'librenms@localhost');
-                $fromName  = (string) ($this->config['from_name'] ?? 'LibreNMS Traffic Reporter');
+                $fromName  = (string) ($this->config['from_name'] ?? 'LibreNMS Infrastructure Reporter');
                 if (($this->config['local_transport'] ?? 'smtp') === 'sendmail') {
                     $mail->isSendmail();
                     $mail->Sendmail = (string) ($this->config['sendmail_path'] ?? '/usr/sbin/sendmail');
@@ -442,7 +552,7 @@ class ReportGeneratorService
                 }
             } else {
                 $fromEmail = (string) ($this->config['from_email'] ?? 'librenms@localhost');
-                $fromName  = (string) ($this->config['from_name'] ?? 'LibreNMS Traffic Reporter');
+                $fromName  = (string) ($this->config['from_name'] ?? 'LibreNMS Infrastructure Reporter');
                 $mail->isSMTP();
                 $mail->Host        = (string) ($this->config['smtp_server'] ?? '127.0.0.1');
                 $mail->Port        = (int) ($this->config['smtp_port'] ?? 25);
@@ -456,10 +566,11 @@ class ReportGeneratorService
                 }
             }
 
+            // Strict RFC 822 parsing for "Display Name <user@domain>" values from LibreNMS config
             $parsedFromEmail = trim((string) $fromEmail);
-            $parsedFromName = trim((string) $fromName);
+            $parsedFromName  = trim((string) $fromName);
             if (preg_match('/^\s*(?:"([^"]*)"|([^<]*?))\s*<\s*([^>\s]+)\s*>\s*$/', $parsedFromEmail, $m)) {
-                $extractedName = trim($m[1] !== '' ? $m[1] : $m[2]);
+                $extractedName   = trim($m[1] !== '' ? $m[1] : $m[2]);
                 $parsedFromEmail = $m[3];
                 if ($parsedFromName === '' && $extractedName !== '') {
                     $parsedFromName = $extractedName;
@@ -497,6 +608,7 @@ class ReportGeneratorService
             }
 
             $mail->send();
+
             return ['success' => true, 'message' => "Report successfully delivered via [{$mode}] mode to: {$receiver}"];
         } catch (Exception $e) {
             return ['success' => false, 'message' => 'Mail delivery failed: ' . ($mail->ErrorInfo ?: $e->getMessage())];
@@ -505,6 +617,78 @@ class ReportGeneratorService
                 @unlink($tmp);
             }
         }
+    }
+
+    protected function normalizeDeviceGraphName(string $graph): string
+    {
+        foreach (['device_', 'port_', 'bgp_', 'cbgp_', 'sensor_', 'wireless_', 'application_', 'processor_', 'mempool_', 'storage_'] as $prefix) {
+            if (str_starts_with($graph, $prefix)) {
+                return $graph;
+            }
+        }
+
+        return 'device_' . $graph;
+    }
+
+    protected function resolvePublicBaseUrl(string $fallback): string
+    {
+        if (class_exists(\App\Facades\LibrenmsConfig::class)) {
+            try {
+                $cfgBase = (string) \App\Facades\LibrenmsConfig::get('base_url');
+                if ($cfgBase !== '') {
+                    return rtrim($cfgBase, '/');
+                }
+            } catch (\Throwable) {
+            }
+        }
+
+        return rtrim($fallback, '/');
+    }
+
+    protected function slaColor(?float $val): string
+    {
+        if ($val === null) return '#64748b';
+        if ($val >= 99.9) return '#15803d';
+        if ($val >= 99.0) return '#d97706';
+        return '#b91c1c';
+    }
+
+    protected function loadLibreNmsMailConfig(): array
+    {
+        $cfg = [
+            'backend'       => 'mail',
+            'from_email'    => '',
+            'from_name'     => '',
+            'sendmail_path' => '/usr/sbin/sendmail',
+            'smtp_host'     => 'localhost',
+            'smtp_port'     => 25,
+            'smtp_timeout'  => 15,
+            'smtp_autotls'  => false,
+            'smtp_secure'   => '',
+            'smtp_auth'     => false,
+            'smtp_username' => '',
+            'smtp_password' => '',
+        ];
+
+        if (class_exists(\App\Facades\LibrenmsConfig::class)) {
+            try {
+                $cfg['backend']       = (string) (\App\Facades\LibrenmsConfig::get('email_backend') ?: 'mail');
+                $cfg['from_email']    = (string) (\App\Facades\LibrenmsConfig::get('email_from') ?: '');
+                $cfg['from_name']     = (string) (\App\Facades\LibrenmsConfig::get('email_user') ?: '');
+                $cfg['sendmail_path'] = (string) (\App\Facades\LibrenmsConfig::get('email_sendmail_path') ?: '/usr/sbin/sendmail');
+                $cfg['smtp_host']     = (string) (\App\Facades\LibrenmsConfig::get('email_smtp_host') ?: 'localhost');
+                $cfg['smtp_port']     = (int) (\App\Facades\LibrenmsConfig::get('email_smtp_port') ?: 25);
+                $cfg['smtp_timeout']  = (int) (\App\Facades\LibrenmsConfig::get('email_smtp_timeout') ?: 15);
+                $cfg['smtp_autotls']  = (bool) \App\Facades\LibrenmsConfig::get('email_auto_tls');
+                $cfg['smtp_secure']   = (string) (\App\Facades\LibrenmsConfig::get('email_smtp_secure') ?: '');
+                $cfg['smtp_auth']     = (bool) \App\Facades\LibrenmsConfig::get('email_smtp_auth');
+                $cfg['smtp_username'] = (string) (\App\Facades\LibrenmsConfig::get('email_smtp_username') ?: '');
+                $cfg['smtp_password'] = (string) (\App\Facades\LibrenmsConfig::get('email_smtp_password') ?: '');
+            } catch (\Throwable) {
+            }
+        }
+
+        return $cfg;
     }
 
     protected function buildStreamContext(string $token, bool $verifyTls)
@@ -522,19 +706,33 @@ class ReportGeneratorService
         ]);
     }
 
+    protected function httpGetRaw(string $url, string $token, bool $verifyTls): ?string
+    {
+        $raw = @file_get_contents($url, false, $this->buildStreamContext($token, $verifyTls));
+        return ($raw !== false && $raw !== '') ? $raw : null;
+    }
+
     protected function httpGetJson(string $url, string $token, bool $verifyTls): ?array
     {
-        $res = @file_get_contents($url, false, $this->buildStreamContext($token, $verifyTls));
-        if ($res === false) {
+        $raw = $this->httpGetRaw($url, $token, $verifyTls);
+        if ($raw === null) {
             return null;
         }
-        $decoded = json_decode($res, true);
+        $decoded = json_decode($raw, true);
         return is_array($decoded) ? $decoded : null;
     }
 
-    protected function httpGetRaw(string $url, string $token, bool $verifyTls): ?string
+    protected function detectRasterSubtype(string $bytes): ?string
     {
-        $res = @file_get_contents($url, false, $this->buildStreamContext($token, $verifyTls));
-        return ($res !== false && strlen($res) > 100) ? $res : null;
+        if (str_starts_with($bytes, "\x89PNG\r\n\x1a\n")) return 'png';
+        if (str_starts_with($bytes, "\xFF\xD8\xFF")) return 'jpeg';
+        if (str_starts_with($bytes, 'GIF87a') || str_starts_with($bytes, 'GIF89a')) return 'gif';
+        if (strlen($bytes) >= 12 && substr($bytes, 0, 4) === 'RIFF' && substr($bytes, 8, 4) === 'WEBP') return 'webp';
+        return null;
+    }
+
+    protected function generateCid(): string
+    {
+        return 'tr_' . bin2hex(random_bytes(8)) . '@librenms.local';
     }
 }
