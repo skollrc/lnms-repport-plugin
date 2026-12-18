@@ -15,7 +15,7 @@
 
 ## 1. Origin & Evolution (`v2.0.0` -> `v3.0.0`)
 
-This repository starts from an internal Simplified Chinese local plugin (`Librenms_Report_Plugin` / `TrafficReporter` v2.0.0) that originally relied on manual bash deployment (`install.sh`), raw `/opt/librenms_report/*.json` files, GET-based state mutations, unauthenticated plaintext SMTP, external Python scripts (`send_report.py`), and direct Linux `crontab` edits.
+This repository originates from an internal Simplified Chinese local plugin (`Librenms_Report_Plugin` / `TrafficReporter` v2.0.0) that relied on manual bash deployment (`install.sh`), raw `/opt/librenms_report/*.json` files, GET-based state mutations, unauthenticated plaintext SMTP, external Python scripts (`send_report.py`), and direct Linux `crontab` edits.
 
 ### What Was Rebuilt & Added in `v3.0.0`
 
@@ -30,8 +30,8 @@ This repository starts from an internal Simplified Chinese local plugin (`Libren
 - **SLA & Availability Analytics (Global IT, By Type, By OS, Per Device)**:
   - Dedicated **SLA & Availability** dashboard tab + optional **embedded SLA executive summary table** inside scheduled email reports.
   - Combines LibreNMS's pre-computed `availability` table (**24h, 7d, 30d, 365d**) with a rolling **90-day** availability calculation derived from `device_outages` (`going_down` / `up_again`), clamped against each device's creation timestamp (`devices.inserted`) and excluding disabled/ignored devices.
-- **100% English UI & Security Hardening**:
-  - Full English localization across all views, logs, and CLI commands.
+- **English UI & Security Hardening**:
+  - Full English localization across views, logs, and CLI commands.
   - Dedicated `POST` routes protected by Laravel's `web`, `auth`, and `can:admin` middlewares + `@csrf` verification, plus `MenuEntryHook::authorize()` restricting visibility to global administrators.
   - Strict raster magic-byte validation (`PNG`/`JPEG`/`GIF`) so API HTML/SVG error responses are not attached as broken images, `text/plain` MIME fallback, and selectable **1-Column (`720px` Outlook-friendly)** or **2-Column (`1240px`)** layouts.
 
@@ -66,38 +66,49 @@ lnms-repport-plugin/
 
 ---
 
-## 3. Installation from `git clone`
+## 3. Installation on LibreNMS
 
-Because LibreNMS uses its own Composer plugin manager (`lnms plugin:add`), avoid running `composer update` manually inside `/opt/librenms`. Instead, clone the repository onto the server, register it as a global Composer path repository for the `librenms` user, and install it via `lnms plugin:add`.
+Because LibreNMS manages plugins through its own Composer wrapper (`lnms plugin:add`), avoid running `composer update` manually inside `/opt/librenms`. Register this GitHub repository once for the `librenms` user and install the package via `lnms plugin:add`.
 
 > **Clean Upgrade Notice**: If you previously tested an older local version of `TrafficReporter`, remove `/opt/librenms/app/Plugins/TrafficReporter` and any `# LIBRENMS_TASK:` lines in `crontab -u librenms -e` before installing this Composer package.
 
-### Step 1 — Clone the Repository
-Clone `[https://github.com/skollrc/lnms-repport-plugin.git](https://github.com/skollrc/lnms-repport-plugin.git)` into a directory readable by the `librenms` user (for example `/opt/librenms-plugins/lnms-repport-plugin`):
+### Option A — Direct Install from GitHub (Recommended)
+Run the following commands on your LibreNMS server:
+
+```bash
+# 1. Register the GitHub VCS repository in Composer for the librenms user
+sudo -u librenms composer config --global repositories.lnms-repport-plugin vcs https://github.com/skollrc/lnms-repport-plugin.git
+
+# 2. Install the latest tagged release (use skollrc/lnms-repport-plugin:dev-main if tracking untagged commits on main)
+sudo -u librenms /opt/librenms/lnms plugin:add skollrc/lnms-repport-plugin
+
+# 3. Enable the plugin and refresh Laravel caches
+sudo -u librenms /opt/librenms/lnms plugin:enable traffic-reporter
+sudo -u librenms /opt/librenms/lnms route:clear
+sudo -u librenms /opt/librenms/lnms view:clear
+```
+
+*(Note: Once the package is registered on Packagist.org, step 1 is no longer required.)*
+
+### Option B — Local Install from `git clone` (For Development)
+If you want to hack on the plugin locally on your LibreNMS host:
 
 ```bash
 sudo mkdir -p /opt/librenms-plugins
 sudo chown librenms:librenms /opt/librenms-plugins
 
 sudo -u librenms git clone https://github.com/skollrc/lnms-repport-plugin.git /opt/librenms-plugins/lnms-repport-plugin
-```
 
-### Step 2 — Register the Path Repository & Install via `lnms plugin:add`
-Run the following commands as the `librenms` service user:
-
-```bash
-sudo -u librenms composer config --global repositories.traffic-reporter \
+sudo -u librenms composer config --global repositories.lnms-repport-plugin \
   '{"type": "path", "url": "/opt/librenms-plugins/lnms-repport-plugin", "symlink": true}'
 
-sudo -u librenms /opt/librenms/lnms plugin:add netops/librenms-traffic-reporter:@dev
+sudo -u librenms /opt/librenms/lnms plugin:add skollrc/lnms-repport-plugin:dev-main
 sudo -u librenms /opt/librenms/lnms plugin:enable traffic-reporter
 sudo -u librenms /opt/librenms/lnms route:clear
 sudo -u librenms /opt/librenms/lnms view:clear
 ```
 
-*(Alternative direct VCS registration without local path symlink: `sudo -u librenms composer config --global repositories.traffic-reporter vcs [https://github.com/skollrc/lnms-repport-plugin.git](https://github.com/skollrc/lnms-repport-plugin.git)` followed by `lnms plugin:add netops/librenms-traffic-reporter:dev-main`.)*
-
-### Step 3 — Open the Plugin in LibreNMS
+### Enable & Open in the Web UI
 1. Log in to the LibreNMS Web UI as an **Admin**.
 2. Verify the plugin is enabled under **Overview -> Plugins** (or **Gear Icon -> Plugin Admin**).
 3. Open **Plugins -> Traffic & SLA Reports** (`/plugins/traffic-reporter`).
@@ -109,7 +120,7 @@ sudo -u librenms /opt/librenms/lnms view:clear
 1. **Mail Delivery (Uses LibreNMS Mail Settings by Default)**:
    - Open the **Global API & Mail Settings** tab.
    - By default, **Mail Transport Mode** is set to **`Use LibreNMS Declared Mail Settings`**. The plugin reads the live `email_backend`, `email_from`, and SMTP/Sendmail parameters configured in LibreNMS (`Alerting -> Email Options`) and uses them automatically for both manual test sends and scheduled background reports.
-   - If you prefer a separate relay, switch the selector to **Local MTA** (`127.0.0.1:25` or `/usr/sbin/sendmail`) or **Custom SMTP Server**.
+   - If you prefer a dedicated relay, switch the selector to **Local MTA** (`127.0.0.1:25` or `/usr/sbin/sendmail`) or **Custom SMTP Server**.
 2. **Graph API Token**:
    - Generate an API token in LibreNMS (**Settings -> API -> API Settings**).
    - Paste the token into **Global API & Mail Settings**, verify the internal **LibreNMS Base URL** (typically `[http://127.0.0.1](http://127.0.0.1)`), and click **Save Global Settings**.
@@ -131,11 +142,13 @@ sudo -u librenms /opt/librenms/lnms view:clear
   ```bash
   sudo -u librenms php /opt/librenms/artisan traffic-reporter:run --task=wan_daily --force
   ```
-- **Update from GitHub (`git pull`)**:
-  With `"symlink": true` on `/opt/librenms-plugins/lnms-repport-plugin`, pulling updates applies immediately after clearing cached routes and views:
+- **Update the plugin**:
   ```bash
-  cd /opt/librenms-plugins/lnms-repport-plugin
-  sudo -u librenms git pull
+  # If installed from tagged releases (Option A):
+  sudo -u librenms /opt/librenms/lnms plugin:add skollrc/lnms-repport-plugin
+  # Or if tracking main branch:
+  # sudo -u librenms /opt/librenms/lnms plugin:add skollrc/lnms-repport-plugin:dev-main
+
   sudo -u librenms /opt/librenms/lnms route:clear
   sudo -u librenms /opt/librenms/lnms view:clear
   ```
@@ -145,5 +158,5 @@ sudo -u librenms /opt/librenms/lnms view:clear
   ```
 - **Uninstall**:
   ```bash
-  sudo -u librenms /opt/librenms/lnms plugin:remove netops/librenms-traffic-reporter
+  sudo -u librenms /opt/librenms/lnms plugin:remove skollrc/lnms-repport-plugin
   ```
