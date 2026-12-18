@@ -435,7 +435,16 @@ class ReportGeneratorService
                 }
             }
 
-            $mail->setFrom($fromEmail, $fromName);
+            $parsedFromEmail = trim((string) $fromEmail);
+            $parsedFromName = trim((string) $fromName);
+            if (preg_match('/^\s*(?:"([^"]*)"|([^<]*?))\s*<\s*([^>\s]+)\s*>\s*$/', $parsedFromEmail, $m)) {
+                $extractedName = trim($m[1] !== '' ? $m[1] : $m[2]);
+                $parsedFromEmail = $m[3];
+                if ($parsedFromName === '' && $extractedName !== '') {
+                    $parsedFromName = $extractedName;
+                }
+            }
+            $mail->setFrom($parsedFromEmail, $parsedFromName);
 
             $validCount = 0;
             foreach (preg_split('/[,;]+/', $receiver) as $r) {
