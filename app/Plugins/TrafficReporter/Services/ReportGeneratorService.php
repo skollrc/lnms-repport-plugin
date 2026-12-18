@@ -411,7 +411,7 @@ class ReportGeneratorService
             }
         </style></head><body><div class=\"wrapper\">
         <div class=\"report-header\">
-            <h1 class=\"report-title\"><span class=\"badge-freq\">" . htmlspecialchars($freqLabel, ENT_QUOTES, 'UTF-8') . "</span>{$safeSubject}</h1>
+            <h1 class=\"report-title\"><span class=\"badge-freq\" style=\"display:inline-block;background:#1e40af;color:#ffffff;padding:2px 8px;border-radius:3px;font-size:11px;font-weight:bold;margin-right:8px;vertical-align:middle;\">" . htmlspecialchars($freqLabel, ENT_QUOTES, 'UTF-8') . "</span>&nbsp;{$safeSubject}</h1>
             <div class=\"report-meta\">Generated at {$timestamp} | Graph Window: " . htmlspecialchars((string) ($task['from_time'] ?? '-24h') . ' -> ' . (string) ($task['to_time'] ?? 'now'), ENT_QUOTES, 'UTF-8') . "</div>
         </div>";
 

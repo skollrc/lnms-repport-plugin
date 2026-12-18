@@ -234,15 +234,32 @@ class InfraReportService
         $regexPattern = $this->compileExcludeRegex((string) ($task['exclude_regex'] ?? ''));
 
         try {
-            $rows = DB::table('ports')
+            $q = DB::table('ports')
                 ->join('devices', 'ports.device_id', '=', 'devices.device_id')
                 ->where('ports.deleted', 0)
                 ->where('ports.disabled', 0)
                 ->where('ports.ignore', 0)
                 ->where('devices.disabled', 0)
                 ->where('devices.ignore', 0)
-                ->where('ports.ifSpeed', '>', 0)
-                ->select(
+                ->where('ports.ifSpeed', '>', 0);
+
+            if (Schema::hasColumn('ports', 'ifOperStatus')) {
+                $q->where('ports.ifOperStatus', 'up');
+            }
+            if (Schema::hasColumn('ports', 'ifType')) {
+                $q->whereIn('ports.ifType', [
+                    'ethernetCsmacd',
+                    'ieee8023adLag',
+                    'gigabitEthernet',
+                    'fastEther',
+                    'fastEtherFX',
+                    'fibreChannel',
+                    'opticalChannel',
+                    'pos',
+                ]);
+            }
+
+            $rows = $q->select(
                     'ports.port_id',
                     'ports.device_id',
                     'devices.hostname',
@@ -261,12 +278,17 @@ class InfraReportService
                 if ($regexPattern !== null && $this->matchesPattern($regexPattern, (string) $r->hostname)) {
                     continue;
                 }
+                $portName = (string) ($r->ifName ?: $r->ifDescr);
+                if (preg_match('/^(lo\d*|loopback|vl(an)?\d+|bvi|irb|null|tun(nel)?|tap|veth|docker|br-|virbr|sit|gre|svi|unrouted)/i', $portName)) {
+                    continue;
+                }
                 $speedBps = (float) $r->ifSpeed;
                 $inPct    = (((float) ($r->ifInOctets_rate ?? 0) * 8.0) / $speedBps) * 100.0;
                 $outPct   = (((float) ($r->ifOutOctets_rate ?? 0) * 8.0) / $speedBps) * 100.0;
                 $maxPct   = max($inPct, $outPct);
 
-                if ($maxPct < $minPct) {
+                // Ignore bogus SNMP ifSpeed/counter-wrap spikes (>120%)
+                if ($maxPct < $minPct || $maxPct > 120.0) {
                     continue;
                 }
 
@@ -372,13 +394,20 @@ class InfraReportService
                     ->orderBy('d.hostname')
                     ->get();
 
+                $seenOspf = [];
                 foreach ($instances as $inst) {
                     if ($regexPattern !== null && $this->matchesPattern($regexPattern, (string) $inst->hostname)) {
                         continue;
                     }
-                    $did    = (int) $inst->device_id;
-                    $cnt    = $nbrCounts[$did] ?? 0;
-                    $status = strtolower(trim((string) ($inst->ospfAdminStat ?? 'enabled')));
+                    $did      = (int) $inst->device_id;
+                    $routerId = $this->formatRouterId($inst->ospfRouterId ?? '');
+                    $status   = strtolower(trim((string) ($inst->ospfAdminStat ?? 'enabled'))) ?: 'enabled';
+                    $dedupKey = $did . '|' . $routerId . '|' . $status;
+                    if (isset($seenOspf[$dedupKey])) {
+                        continue;
+                    }
+                    $seenOspf[$dedupKey] = true;
+                    $cnt = $nbrCounts[$did] ?? 0;
                     $summary['ospf']['instances']++;
                     $summary['ospf']['total_nbrs'] += $cnt;
                     if ($cnt === 0 && $status !== 'disabled') {
@@ -387,8 +416,8 @@ class InfraReportService
                     $summary['ospf']['rows'][] = [
                         'device_id' => $did,
                         'hostname'  => (string) ($inst->display ?: $inst->hostname),
-                        'router_id' => $this->formatRouterId($inst->ospfRouterId ?? ''),
-                        'status'    => $status ?: 'enabled',
+                        'router_id' => $routerId,
+                        'status'    => $status,
                         'nbrs'      => $cnt,
                     ];
                 }
@@ -476,15 +505,21 @@ class InfraReportService
 
         try {
             if (Schema::hasTable('mempools')) {
-                $rows = DB::table('mempools as m')
+                $mq = DB::table('mempools as m')
                     ->join('devices as d', 'm.device_id', '=', 'd.device_id')
                     ->where('d.disabled', 0)->where('d.ignore', 0)
                     ->where('m.mempool_perc', '>=', $memThresh)
-                    ->select('d.device_id', 'd.hostname', 'd.display', 'm.mempool_descr', 'm.mempool_perc')
-                    ->orderByDesc('m.mempool_perc')->limit(20)->get();
+                    ->where('m.mempool_perc', '<=', 100);
+                if (Schema::hasColumn('mempools', 'mempool_class')) {
+                    $mq->whereNotIn('m.mempool_class', ['cached', 'buffers']);
+                }
+                $rows = $mq->select('d.device_id', 'd.hostname', 'd.display', 'm.mempool_descr', 'm.mempool_perc')
+                    ->orderByDesc('m.mempool_perc')->limit(30)->get();
                 foreach ($rows as $r) {
                     if ($regexPattern && $this->matchesPattern($regexPattern, (string) $r->hostname)) continue;
+                    if (preg_match('/\b(cached|buffers?)\b/i', (string) $r->mempool_descr)) continue;
                     $memHigh[] = ['device_id' => (int) $r->device_id, 'hostname' => (string) ($r->display ?: $r->hostname), 'descr' => (string) $r->mempool_descr, 'pct' => round((float) $r->mempool_perc, 1)];
+                    if (count($memHigh) >= 20) break;
                 }
             }
         } catch (\Throwable) {
@@ -492,11 +527,15 @@ class InfraReportService
 
         try {
             if (Schema::hasTable('storage')) {
-                $rows = DB::table('storage as s')
+                $sq = DB::table('storage as s')
                     ->join('devices as d', 's.device_id', '=', 'd.device_id')
                     ->where('d.disabled', 0)->where('d.ignore', 0)
                     ->where('s.storage_perc', '>=', $diskThresh)
-                    ->select('d.device_id', 'd.hostname', 'd.display', 's.storage_descr', 's.storage_perc')
+                    ->where('s.storage_perc', '<=', 100);
+                if (Schema::hasColumn('storage', 'storage_deleted')) {
+                    $sq->where('s.storage_deleted', 0);
+                }
+                $rows = $sq->select('d.device_id', 'd.hostname', 'd.display', 's.storage_descr', 's.storage_perc')
                     ->orderByDesc('s.storage_perc')->limit(25)->get();
                 foreach ($rows as $r) {
                     if ($regexPattern && $this->matchesPattern($regexPattern, (string) $r->hostname)) continue;
@@ -510,25 +549,45 @@ class InfraReportService
             if (Schema::hasTable('sensors')) {
                 $q = DB::table('sensors as s')
                     ->join('devices as d', 's.device_id', '=', 'd.device_id')
-                    ->where('d.disabled', 0)->where('d.ignore', 0);
+                    ->where('d.disabled', 0)->where('d.ignore', 0)
+                    ->where('s.sensor_alert', 1)
+                    ->whereNotNull('s.sensor_current');
                 if (Schema::hasColumn('sensors', 'sensor_deleted')) {
                     $q->where('s.sensor_deleted', 0);
                 }
-                $rows = (clone $q)
-                    ->where('s.sensor_class', 'state')
-                    ->whereNotNull('s.sensor_alert')
-                    ->where('s.sensor_alert', 1)
-                    ->select('d.device_id', 'd.hostname', 'd.display', 'd.type', 's.sensor_descr', 's.sensor_current')
-                    ->limit(25)->get();
-                foreach ($rows as $r) {
-                    if ($regexPattern && $this->matchesPattern($regexPattern, (string) $r->hostname)) continue;
-                    $states[] = ['device_id' => (int) $r->device_id, 'hostname' => (string) ($r->display ?: $r->hostname), 'type' => (string) $r->type, 'descr' => (string) $r->sensor_descr, 'val' => (string) $r->sensor_current];
+
+                // True state alerts via state_translations (generic_value: 1=Warning, 2=Critical)
+                if (Schema::hasTable('sensors_to_state_indexes') && Schema::hasTable('state_translations')) {
+                    $rows = (clone $q)
+                        ->join('sensors_to_state_indexes as stsi', 's.sensor_id', '=', 'stsi.sensor_id')
+                        ->join('state_translations as st', 'stsi.state_index_id', '=', 'st.state_index_id')
+                        ->where('s.sensor_class', 'state')
+                        ->where('d.type', '!=', 'power')
+                        ->whereRaw('st.state_value = CAST(ROUND(s.sensor_current) AS SIGNED)')
+                        ->whereIn('st.state_generic_value', [1, 2])
+                        ->select('d.device_id', 'd.hostname', 'd.display', 'd.type', 's.sensor_descr', 'st.state_descr', 'st.state_generic_value')
+                        ->orderByDesc('st.state_generic_value')
+                        ->limit(25)->get();
+                    foreach ($rows as $r) {
+                        if ($regexPattern && $this->matchesPattern($regexPattern, (string) $r->hostname)) continue;
+                        $sev = ((int) $r->state_generic_value === 2) ? 'CRIT' : 'WARN';
+                        $states[] = ['device_id' => (int) $r->device_id, 'hostname' => (string) ($r->display ?: $r->hostname), 'type' => (string) $r->type, 'descr' => (string) $r->sensor_descr, 'val' => $sev . ': ' . (string) $r->state_descr];
+                    }
                 }
 
+                // True optical SFP dBm threshold breaches (ignore -40 dBm unlit/unused lanes)
                 $optRows = (clone $q)
                     ->where('s.sensor_class', 'dbm')
-                    ->where('s.sensor_alert', 1)
-                    ->select('d.device_id', 'd.hostname', 'd.display', 's.sensor_descr', 's.sensor_current')
+                    ->where('s.sensor_current', '>', -39.0)
+                    ->where(function ($w) {
+                        $w->where(function ($hi) {
+                            $hi->whereNotNull('s.sensor_limit')->whereColumn('s.sensor_current', '>', 's.sensor_limit');
+                        })->orWhere(function ($lo) {
+                            $lo->whereNotNull('s.sensor_limit_low')->whereColumn('s.sensor_current', '<', 's.sensor_limit_low');
+                        });
+                    })
+                    ->select('d.device_id', 'd.hostname', 'd.display', 's.sensor_descr', 's.sensor_current', 's.sensor_limit', 's.sensor_limit_low')
+                    ->orderBy('s.sensor_current')
                     ->limit(20)->get();
                 foreach ($optRows as $r) {
                     if ($regexPattern && $this->matchesPattern($regexPattern, (string) $r->hostname)) continue;
@@ -561,19 +620,63 @@ class InfraReportService
                     $q->where('s.sensor_deleted', 0);
                 }
 
-                foreach ((clone $q)->where('s.sensor_alert', 1)->select('d.device_id', 'd.hostname', 'd.display', 's.sensor_class', 's.sensor_descr', 's.sensor_current')->limit(25)->get() as $r) {
-                    if ($regexPattern && $this->matchesPattern($regexPattern, (string) $r->hostname)) continue;
-                    $alerts[] = ['device_id' => (int) $r->device_id, 'hostname' => (string) ($r->display ?: $r->hostname), 'class' => (string) $r->sensor_class, 'descr' => (string) $r->sensor_descr, 'val' => (string) $r->sensor_current];
+                // 1) True state sensor alerts on UPS/PDU (Warning=1, Critical=2)
+                if (Schema::hasTable('sensors_to_state_indexes') && Schema::hasTable('state_translations')) {
+                    $stRows = (clone $q)
+                        ->join('sensors_to_state_indexes as stsi', 's.sensor_id', '=', 'stsi.sensor_id')
+                        ->join('state_translations as st', 'stsi.state_index_id', '=', 'st.state_index_id')
+                        ->where('s.sensor_alert', 1)
+                        ->where('s.sensor_class', 'state')
+                        ->whereNotNull('s.sensor_current')
+                        ->whereRaw('st.state_value = CAST(ROUND(s.sensor_current) AS SIGNED)')
+                        ->whereIn('st.state_generic_value', [1, 2])
+                        ->select('d.device_id', 'd.hostname', 'd.display', 's.sensor_class', 's.sensor_descr', 'st.state_descr')
+                        ->limit(15)->get();
+                    foreach ($stRows as $r) {
+                        if ($regexPattern && $this->matchesPattern($regexPattern, (string) $r->hostname)) continue;
+                        $alerts[] = ['device_id' => (int) $r->device_id, 'hostname' => (string) ($r->display ?: $r->hostname), 'class' => 'state', 'descr' => (string) $r->sensor_descr, 'val' => (string) $r->state_descr];
+                    }
                 }
 
-                foreach ((clone $q)->where('s.sensor_class', 'load')->orderByDesc('s.sensor_current')->select('d.device_id', 'd.hostname', 'd.display', 's.sensor_descr', 's.sensor_current')->limit(10)->get() as $r) {
+                // 2) True numeric threshold breaches on UPS/PDU
+                $numRows = (clone $q)
+                    ->where('s.sensor_alert', 1)
+                    ->where('s.sensor_class', '!=', 'state')
+                    ->whereNotNull('s.sensor_current')
+                    ->where(function ($w) {
+                        $w->where(function ($hi) {
+                            $hi->whereNotNull('s.sensor_limit')->whereColumn('s.sensor_current', '>', 's.sensor_limit');
+                        })->orWhere(function ($lo) {
+                            $lo->whereNotNull('s.sensor_limit_low')->whereColumn('s.sensor_current', '<', 's.sensor_limit_low');
+                        });
+                    })
+                    ->select('d.device_id', 'd.hostname', 'd.display', 's.sensor_class', 's.sensor_descr', 's.sensor_current')
+                    ->limit(15)->get();
+                foreach ($numRows as $r) {
                     if ($regexPattern && $this->matchesPattern($regexPattern, (string) $r->hostname)) continue;
-                    $topLoad[] = ['device_id' => (int) $r->device_id, 'hostname' => (string) ($r->display ?: $r->hostname), 'descr' => (string) $r->sensor_descr, 'pct' => round((float) $r->sensor_current, 1)];
+                    $alerts[] = ['device_id' => (int) $r->device_id, 'hostname' => (string) ($r->display ?: $r->hostname), 'class' => (string) $r->sensor_class, 'descr' => (string) $r->sensor_descr, 'val' => (string) round((float) $r->sensor_current, 1)];
                 }
 
-                foreach ((clone $q)->where('s.sensor_class', 'power')->orderByDesc('s.sensor_current')->select('d.device_id', 'd.hostname', 'd.display', 's.sensor_descr', 's.sensor_current')->limit(10)->get() as $r) {
+                // Top UPS Load (deduplicated per device, max phase/total)
+                $seenLoad = [];
+                foreach ((clone $q)->where('s.sensor_class', 'load')->where('s.sensor_current', '<=', 100)->orderByDesc('s.sensor_current')->select('d.device_id', 'd.hostname', 'd.display', 's.sensor_descr', 's.sensor_current')->limit(50)->get() as $r) {
                     if ($regexPattern && $this->matchesPattern($regexPattern, (string) $r->hostname)) continue;
-                    $topPower[] = ['device_id' => (int) $r->device_id, 'hostname' => (string) ($r->display ?: $r->hostname), 'descr' => (string) $r->sensor_descr, 'watts' => round((float) $r->sensor_current, 0)];
+                    $did = (int) $r->device_id;
+                    if (isset($seenLoad[$did])) continue;
+                    $seenLoad[$did] = true;
+                    $topLoad[] = ['device_id' => $did, 'hostname' => (string) ($r->display ?: $r->hostname), 'descr' => (string) $r->sensor_descr, 'pct' => round((float) $r->sensor_current, 1)];
+                    if (count($topLoad) >= 10) break;
+                }
+
+                // Top Power Draw (deduplicated per device, max total/phase)
+                $seenPwr = [];
+                foreach ((clone $q)->where('s.sensor_class', 'power')->where('s.sensor_current', '>', 0)->orderByDesc('s.sensor_current')->select('d.device_id', 'd.hostname', 'd.display', 's.sensor_descr', 's.sensor_current')->limit(50)->get() as $r) {
+                    if ($regexPattern && $this->matchesPattern($regexPattern, (string) $r->hostname)) continue;
+                    $did = (int) $r->device_id;
+                    if (isset($seenPwr[$did])) continue;
+                    $seenPwr[$did] = true;
+                    $topPower[] = ['device_id' => $did, 'hostname' => (string) ($r->display ?: $r->hostname), 'descr' => (string) $r->sensor_descr, 'watts' => round((float) $r->sensor_current, 0)];
+                    if (count($topPower) >= 10) break;
                 }
             }
         } catch (\Throwable) {

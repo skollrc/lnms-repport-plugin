@@ -87,7 +87,7 @@ if [[ "${CLEAN_LEGACY}" -eq 1 ]] && crontab -u "${LIBRENMS_USER}" -l 2>/dev/null
 fi
 
 # 2. Obtain source tree (main branch by default)
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-}")" && pwd)"
 LOCAL_SRC_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 if [[ "${MODE}" == "local" ]]; then
@@ -129,3 +129,8 @@ echo "[4/4] Clearing LibreNMS caches..."
 run_as_lnms "php ${LIBRENMS_DIR}/lnms config:clear && php ${LIBRENMS_DIR}/lnms route:clear && php ${LIBRENMS_DIR}/lnms view:clear"
 
 echo "=== Done (commit: $(git -C "${SRC_ROOT}" rev-parse --short HEAD 2>/dev/null || echo 'local')) ==="
+
+# Reload PHP-FPM if present to flush OPcache
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl list-units --type=service --state=running --no-legend '*fpm*' 2>/dev/null | awk '{print $1}' | xargs -r systemctl reload || true
+fi
