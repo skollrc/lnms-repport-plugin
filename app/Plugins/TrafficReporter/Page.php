@@ -243,33 +243,33 @@ class Page extends PageHook
     {
         $task = $store->getTask($taskId);
         if (! $task) {
-            throw new HttpResponseException(response('<h3>Task not found.</h3>', 404));
+            while (ob_get_level() > 0) { ob_end_clean(); } (response('<h3>Task not found.</h3>', 404))->send(); exit;
         }
         $generator = new ReportGeneratorService($store->getGlobalConfig(), TaskStore::readLibreNmsMailConfig(), $availability);
         $res = $generator->generateAndSend($task, true);
         $body = ! empty($res['success']) && isset($res['html'])
             ? $res['html']
             : '<h3>Preview failed</h3><p>' . htmlspecialchars((string) ($res['message'] ?? 'Error'), ENT_QUOTES, 'UTF-8') . '</p>';
-        throw new HttpResponseException(response($body, 200)->header('Content-Type', 'text/html; charset=UTF-8'));
+        while (ob_get_level() > 0) { ob_end_clean(); } (response($body, 200)->header('Content-Type', 'text/html; charset=UTF-8'))->send(); exit;
     }
 
     private function handleTestSend(string $taskId, TaskStore $store, AvailabilityService $availability): void
     {
         $task = $store->getTask($taskId);
         if (! $task) {
-            throw new HttpResponseException(response()->json(['success' => false, 'output' => 'Task not found.'], 404));
+            while (ob_get_level() > 0) { ob_end_clean(); } (response()->json(['success' => false, 'output' => 'Task not found.'], 404))->send(); exit;
         }
         $generator = new ReportGeneratorService($store->getGlobalConfig(), TaskStore::readLibreNmsMailConfig(), $availability);
         $res = $generator->generateAndSend($task, false);
         $lines = array_merge(["Task: {$taskId}"], $res['logs'] ?? [], [! empty($res['success']) ? '[OK]' : '[FAIL]']);
-        throw new HttpResponseException(response()->json(['success' => ! empty($res['success']), 'output' => implode("\n", $lines)]));
+        while (ob_get_level() > 0) { ob_end_clean(); } (response()->json(['success' => ! empty($res['success']), 'output' => implode("\n", $lines)]))->send(); exit;
     }
 
     private function handleAjaxSearch(string $term): void
     {
         $term = trim($term);
         if (mb_strlen($term) < 2) {
-            throw new HttpResponseException(response()->json(['results' => []]));
+            while (ob_get_level() > 0) { ob_end_clean(); } (response()->json(['results' => []]))->send(); exit;
         }
         $like = '%' . addcslashes($term, '%_\\') . '%';
         $rows = DB::table('ports')
@@ -295,6 +295,6 @@ class Page extends PageHook
                 'desc1' => trim($port->hostname . ' - ' . ($desc ?: $port->ifName)),
             ];
         }
-        throw new HttpResponseException(response()->json(['results' => $results]));
+        while (ob_get_level() > 0) { ob_end_clean(); } (response()->json(['results' => $results]))->send(); exit;
     }
 }
