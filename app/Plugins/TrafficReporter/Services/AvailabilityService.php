@@ -1,6 +1,6 @@
 <?php
 
-namespace NetOps\TrafficReporter\Services;
+namespace App\Plugins\TrafficReporter\Services;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;

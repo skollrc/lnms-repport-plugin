@@ -1,6 +1,6 @@
 <?php
 
-namespace NetOps\TrafficReporter\Services;
+namespace App\Plugins\TrafficReporter\Services;
 
 use Exception;
 use PHPMailer\PHPMailer\PHPMailer;
