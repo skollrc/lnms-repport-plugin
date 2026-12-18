@@ -52,7 +52,7 @@ class Page extends PageHook
         if ($action === 'view_archive') {
             $this->handleViewArchive((string) request()->query('archive_id', ''), $archives);
         }
-        if ($action === 'test_send' && request()->isMethod('get')) {
+        if ($action === 'test_send' && request()->query('ajax') === '1') {
             $this->handleTestSendAjax((string) request()->query('task_id', ''), $store, $availability, $archives);
         }
 
@@ -61,8 +61,11 @@ class Page extends PageHook
         $activeTab    = (string) request()->input('tab', 'tasks');
         $editTaskId   = (string) request()->input('task_id', '');
 
-        if (request()->isMethod('post')) {
+        if ($action !== '') {
             try {
+                if (! hash_equals((string) session()->token(), (string) request()->input('_token', ''))) {
+                    throw new \RuntimeException('Invalid or expired security token. Please reload and retry.');
+                }
                 if ($action === 'save_global_config') {
                     $store->saveGlobalConfig(request()->all());
                     $flashSuccess = 'Global API & Mail settings saved successfully.';

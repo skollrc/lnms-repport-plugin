@@ -55,7 +55,7 @@
         <div class="panel panel-default">
             <div class="panel-heading"><strong><i class="fa fa-plus-circle"></i> Create New Report Task (from Frequency Template)</strong></div>
             <div class="panel-body">
-                <form method="POST" action="{{ $plugin_url }}" class="form-inline">
+                <form method="GET" action="{{ $plugin_url }}" class="form-inline">
                     @csrf
                     <input type="hidden" name="action" value="create_task">
                     <div class="form-group" style="margin-right:8px;">
@@ -134,19 +134,19 @@
                                 <td>
                                     <a href="{{ $plugin_url }}?tab=edit&task_id={{ urlencode($t['id']) }}" class="btn btn-xs btn-primary"><i class="fa fa-pencil"></i> Edit</a>
                                     <a href="{{ $plugin_url }}?action=preview&task_id={{ urlencode($t['id']) }}" target="_blank" class="btn btn-xs btn-default"><i class="fa fa-eye"></i> Preview</a>
-                                    <form method="POST" action="{{ $plugin_url }}" style="display:inline;">
+                                    <form method="GET" action="{{ $plugin_url }}" style="display:inline;">
                                         @csrf
                                         <input type="hidden" name="action" value="run_archive_now">
                                         <input type="hidden" name="task_id" value="{{ $t['id'] }}">
                                         <button type="submit" class="btn btn-xs btn-info" title="Generate and store snapshot in Report Center"><i class="fa fa-archive"></i></button>
                                     </form>
-                                    <form method="POST" action="{{ $plugin_url }}" style="display:inline;">
+                                    <form method="GET" action="{{ $plugin_url }}" style="display:inline;">
                                         @csrf
                                         <input type="hidden" name="action" value="test_send">
                                         <input type="hidden" name="task_id" value="{{ $t['id'] }}">
                                         <button type="submit" class="btn btn-xs btn-success" title="Send email now"><i class="fa fa-paper-plane"></i></button>
                                     </form>
-                                    <form method="POST" action="{{ $plugin_url }}" style="display:inline;" onsubmit="return confirm('Delete task {{ $t['id'] }}?');">
+                                    <form method="GET" action="{{ $plugin_url }}" style="display:inline;" onsubmit="return confirm('Delete task {{ $t['id'] }}?');">
                                         @csrf
                                         <input type="hidden" name="action" value="delete_task">
                                         <input type="hidden" name="task_id" value="{{ $t['id'] }}">
@@ -237,14 +237,14 @@
                                 <a href="{{ $plugin_url }}?action=view_archive&archive_id={{ urlencode($selectedArchive['id']) }}" target="_blank" class="btn btn-xs btn-info">
                                     <i class="fa fa-external-link"></i> Open Standalone
                                 </a>
-                                <form method="POST" action="{{ $plugin_url }}" style="display:inline;" class="form-inline">
+                                <form method="GET" action="{{ $plugin_url }}" style="display:inline;" class="form-inline">
                                     @csrf
                                     <input type="hidden" name="action" value="resend_archive">
                                     <input type="hidden" name="archive_id" value="{{ $selectedArchive['id'] }}">
                                     <input type="text" name="receiver_email" class="form-control input-sm" value="{{ $selectedArchive['recipients'] ?? '' }}" placeholder="Recipient(s)" style="height:22px;font-size:11px;width:165px;">
                                     <button type="submit" class="btn btn-xs btn-success"><i class="fa fa-paper-plane"></i> Resend</button>
                                 </form>
-                                <form method="POST" action="{{ $plugin_url }}" style="display:inline;" onsubmit="return confirm('Delete this archived snapshot?');">
+                                <form method="GET" action="{{ $plugin_url }}" style="display:inline;" onsubmit="return confirm('Delete this archived snapshot?');">
                                     @csrf
                                     <input type="hidden" name="action" value="delete_archive">
                                     <input type="hidden" name="archive_id" value="{{ $selectedArchive['id'] }}">
@@ -279,7 +279,7 @@
                 </div>
                 <div>
                     @foreach(['daily' => 'Daily Ops', 'weekly' => 'Weekly Net/Sec', 'monthly' => 'Monthly SLA/Cap', 'quarterly' => 'Quarterly Exec'] as $tplKey => $tplLabel)
-                        <form method="POST" action="{{ $plugin_url }}" style="display:inline;" onsubmit="return confirm('Apply {{ $tplLabel }} defaults to this task?');">
+                        <form method="GET" action="{{ $plugin_url }}" style="display:inline;" onsubmit="return confirm('Apply {{ $tplLabel }} defaults to this task?');">
                             @csrf
                             <input type="hidden" name="action" value="apply_template">
                             <input type="hidden" name="task_id" value="{{ $currentTask['id'] }}">
@@ -299,7 +299,7 @@
         <div class="row">
             <!-- LEFT COLUMN: Settings, Scope, 7 Categories & Schedule -->
             <div class="col-md-6">
-                <form method="POST" action="{{ $plugin_url }}">
+                <form method="GET" action="{{ $plugin_url }}">
                     @csrf
                     <input type="hidden" name="action" value="save_task_settings">
                     <input type="hidden" name="task_id" value="{{ $currentTask['id'] }}">
@@ -539,7 +539,7 @@
                 <div class="panel panel-primary">
                     <div class="panel-heading"><strong><i class="fa fa-plug"></i> Pinned Port Graphs ({{ count($currentTask['ports']) }})</strong></div>
                     <div class="panel-body">
-                        <form method="POST" action="{{ $plugin_url }}" id="addPortForm">
+                        <form method="GET" action="{{ $plugin_url }}" id="addPortForm">
                             @csrf
                             <input type="hidden" name="action" value="add_port_to_task">
                             <input type="hidden" name="task_id" value="{{ $currentTask['id'] }}">
@@ -582,7 +582,7 @@
                                             <br><span class="label label-default">{{ $p['graph_type'] ?? 'port_bits' }}</span>
                                         </td>
                                         <td>
-                                            <form method="POST" action="{{ $plugin_url }}" style="display:inline;">
+                                            <form method="GET" action="{{ $plugin_url }}" style="display:inline;">
                                                 @csrf
                                                 <input type="hidden" name="action" value="move_port_in_task">
                                                 <input type="hidden" name="task_id" value="{{ $currentTask['id'] }}">
@@ -590,7 +590,7 @@
                                                 <input type="hidden" name="direction" value="up">
                                                 <button type="submit" class="btn btn-xs btn-default" title="Up">&uarr;</button>
                                             </form>
-                                            <form method="POST" action="{{ $plugin_url }}" style="display:inline;">
+                                            <form method="GET" action="{{ $plugin_url }}" style="display:inline;">
                                                 @csrf
                                                 <input type="hidden" name="action" value="delete_port_from_task">
                                                 <input type="hidden" name="task_id" value="{{ $currentTask['id'] }}">
@@ -611,7 +611,7 @@
                 <div class="panel panel-info">
                     <div class="panel-heading"><strong><i class="fa fa-area-chart"></i> Pinned Device Graphs ({{ count($currentTask['pinned_graphs'] ?? []) }})</strong></div>
                     <div class="panel-body">
-                        <form method="POST" action="{{ $plugin_url }}" id="addDeviceGraphForm">
+                        <form method="GET" action="{{ $plugin_url }}" id="addDeviceGraphForm">
                             @csrf
                             <input type="hidden" name="action" value="add_graph_to_task">
                             <input type="hidden" name="task_id" value="{{ $currentTask['id'] }}">
@@ -647,7 +647,7 @@
                                         <td><strong>{{ $pg['label'] ?? $pg['hostname'] }}</strong></td>
                                         <td><code>{{ $pg['graph'] ?? '' }}</code></td>
                                         <td>
-                                            <form method="POST" action="{{ $plugin_url }}" style="display:inline;">
+                                            <form method="GET" action="{{ $plugin_url }}" style="display:inline;">
                                                 @csrf
                                                 <input type="hidden" name="action" value="move_graph_in_task">
                                                 <input type="hidden" name="task_id" value="{{ $currentTask['id'] }}">
@@ -655,7 +655,7 @@
                                                 <input type="hidden" name="direction" value="up">
                                                 <button type="submit" class="btn btn-xs btn-default">&uarr;</button>
                                             </form>
-                                            <form method="POST" action="{{ $plugin_url }}" style="display:inline;">
+                                            <form method="GET" action="{{ $plugin_url }}" style="display:inline;">
                                                 @csrf
                                                 <input type="hidden" name="action" value="delete_graph_from_task">
                                                 <input type="hidden" name="task_id" value="{{ $currentTask['id'] }}">
@@ -808,7 +808,7 @@
 
     <!-- ==================== TAB 5: GLOBAL SETTINGS ==================== -->
     @if($tab === 'settings')
-        <form method="POST" action="{{ $plugin_url }}">
+        <form method="GET" action="{{ $plugin_url }}">
             @csrf
             <input type="hidden" name="action" value="save_global_config">
             <div class="row">
@@ -946,6 +946,17 @@
 <script>
 (function () {
     var pluginUrl = @json($plugin_url);
+
+    // Strip action & token params from address bar after form submission (prevents F5 re-submit)
+    if (window.history && window.history.replaceState && window.location.search.indexOf('action=') !== -1) {
+        var cleanUrl = pluginUrl + '?tab=' + encodeURIComponent(@json($tab));
+        @if(!empty($currentTask))
+        if (@json($tab) === 'edit') {
+            cleanUrl += '&task_id=' + encodeURIComponent(@json($currentTask['id']));
+        }
+        @endif
+        window.history.replaceState(null, '', cleanUrl);
+    }
 
     // Mail mode toggle in Global Settings
     var mailSel = document.getElementById('mailModeSelect');
