@@ -92,6 +92,10 @@ class Page extends PageHook
                     $task['include_sla'] = request()->boolean('include_sla');
                     $task['sla_window'] = (string) request()->input('sla_window', '90d');
                     $task['sla_worst_limit'] = max(5, min(100, (int) request()->input('sla_worst_limit', 15)));
+                    $task['include_device_summary'] = request()->boolean('include_device_summary');
+                    $task['include_port_errors'] = request()->boolean('include_port_errors');
+                    $task['port_errors_limit'] = max(5, min(100, (int) request()->input('port_errors_limit', 15)));
+                    $task['include_routing'] = request()->boolean('include_routing');
                     $task['cron_enabled'] = request()->boolean('cron_enabled');
                     $task['cron_preset'] = (string) request()->input('cron_preset', 'daily');
                     $task['cron_time'] = (string) request()->input('cron_time', '08:00');
