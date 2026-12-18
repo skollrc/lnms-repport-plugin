@@ -1,0 +1,36 @@
+{
+    "name": "netops/librenms-traffic-reporter",
+    "description": "LibreNMS v2 plugin for Outlook/M365-compatible interface traffic email reports and IT/OS/Device SLA availability analytics",
+    "type": "librenms-plugin",
+    "keywords": [
+	"librenms",
+        "librenms-plugin",
+        "traffic-report",
+        "availability",
+        "sla"
+    ],
+    "license": "GPL-3.0-or-later",
+    "authors": [
+        {
+            "name": "NetOps Team"
+        }
+    ],
+    "require": {
+        "php": "^8.1 || ^8.2 || ^8.3 || ^8.4",
+        "librenms/plugin-interfaces": "^1.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "NetOps\\TrafficReporter\\": "src/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "NetOps\\TrafficReporter\\TrafficReporterServiceProvider"
+            ]
+        }
+    },
+    "minimum-stability": "dev",
+    "prefer-stable": true
+}
