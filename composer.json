@@ -1,5 +1,5 @@
 {
-    "name": "netops/librenms-traffic-reporter",
+    "name": "skollrc/lnms-repport-plugin",
     "description": "LibreNMS v2 plugin for Outlook/M365-compatible interface traffic email reports and IT/OS/Device SLA availability analytics",
     "type": "librenms-plugin",
     "keywords": [
