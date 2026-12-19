@@ -1,11 +1,12 @@
 {
     "name": "skollrc/lnms-repport-plugin",
     "type": "library",
-    "description": "Modular infrastructure, SLA, network and traffic reporting plugin for LibreNMS",
+    "description": "Modular infrastructure, SLA, critical assets, visual PDF and HTML reporting plugin for LibreNMS",
     "keywords": [
         "librenms",
         "plugin",
         "reporting",
+        "pdf",
         "sla",
         "traffic"
     ],
@@ -22,6 +23,7 @@
         "ext-curl": "*",
         "ext-json": "*",
         "ext-openssl": "*",
+        "dompdf/dompdf": "^3.1",
         "librenms/plugin-interfaces": "^1.0"
     },
     "autoload": {

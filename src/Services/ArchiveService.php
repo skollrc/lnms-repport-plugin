@@ -35,10 +35,15 @@ class ArchiveService
     }
 
     /**
-     * Save an HTML snapshot and its KPI metadata JSON, then apply retention.
+     * Save an HTML snapshot, optional PDF binary, and KPI metadata JSON, then apply retention.
      */
-    public function saveSnapshot(array $task, string $html, array $kpis = [], string $deliveryStatus = 'archived'): ?array
-    {
+    public function saveSnapshot(
+        array $task,
+        string $html,
+        array $kpis = [],
+        string $deliveryStatus = 'archived',
+        ?string $pdfBytes = null
+    ): ?array {
         if (! is_dir($this->archiveDir) && ! @mkdir($this->archiveDir, 0775, true)) {
             return null;
         }
@@ -51,7 +56,23 @@ class ArchiveService
         $id        = "{$stamp}_{$frequency}_{$taskId}_{$rand}";
 
         $htmlPath = "{$this->archiveDir}/{$id}.html";
+        $pdfPath  = "{$this->archiveDir}/{$id}.pdf";
         $metaPath = "{$this->archiveDir}/{$id}.json";
+
+        if (@file_put_contents($htmlPath, $html) === false) {
+            return null;
+        }
+        @chmod($htmlPath, 0664);
+
+        $hasPdf  = false;
+        $pdfSize = 0;
+        if ($pdfBytes !== null && $pdfBytes !== '') {
+            if (@file_put_contents($pdfPath, $pdfBytes) !== false) {
+                @chmod($pdfPath, 0664);
+                $hasPdf  = true;
+                $pdfSize = strlen($pdfBytes);
+            }
+        }
 
         $meta = [
             'id'              => $id,
@@ -64,13 +85,10 @@ class ArchiveService
             'delivery_status' => $deliveryStatus,
             'recipients'      => (string) ($task['receiver_email'] ?? ''),
             'size_bytes'      => strlen($html),
+            'has_pdf'         => $hasPdf,
+            'pdf_size_bytes'  => $pdfSize,
             'kpis'            => $kpis,
         ];
-
-        if (@file_put_contents($htmlPath, $html) === false) {
-            return null;
-        }
-        @chmod($htmlPath, 0664);
 
         @file_put_contents($metaPath, json_encode($meta, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
         @chmod($metaPath, 0664);
@@ -115,7 +133,8 @@ class ArchiveService
                 }
             }
 
-            $items[] = $meta;
+            $meta['has_pdf'] = ! empty($meta['has_pdf']) || is_file("{$this->archiveDir}/{$meta['id']}.pdf");
+            $items[]         = $meta;
             if (count($items) >= $limit) {
                 break;
             }
@@ -145,7 +164,11 @@ class ArchiveService
             return null;
         }
         $data = json_decode((string) @file_get_contents($metaPath), true);
-        return is_array($data) ? $data : null;
+        if (! is_array($data)) {
+            return null;
+        }
+        $data['has_pdf'] = ! empty($data['has_pdf']) || is_file("{$this->archiveDir}/{$id}.pdf");
+        return $data;
     }
 
     public function getSnapshotHtml(string $id): ?string
@@ -161,17 +184,34 @@ class ArchiveService
         return $content !== false ? $content : null;
     }
 
+    public function getSnapshotPdf(string $id): ?string
+    {
+        if (! $this->isValidArchiveId($id)) {
+            return null;
+        }
+        $pdfPath = "{$this->archiveDir}/{$id}.pdf";
+        if (! is_file($pdfPath)) {
+            return null;
+        }
+        $content = @file_get_contents($pdfPath);
+        return ($content !== false && $content !== '') ? $content : null;
+    }
+
     public function deleteSnapshot(string $id): bool
     {
         if (! $this->isValidArchiveId($id)) {
             return false;
         }
         $htmlPath = "{$this->archiveDir}/{$id}.html";
+        $pdfPath  = "{$this->archiveDir}/{$id}.pdf";
         $metaPath = "{$this->archiveDir}/{$id}.json";
         $deleted  = false;
 
         if (is_file($htmlPath)) {
             $deleted = @unlink($htmlPath) || $deleted;
+        }
+        if (is_file($pdfPath)) {
+            $deleted = @unlink($pdfPath) || $deleted;
         }
         if (is_file($metaPath)) {
             $deleted = @unlink($metaPath) || $deleted;

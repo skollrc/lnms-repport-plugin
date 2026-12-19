@@ -3,7 +3,7 @@
         <h3 style="margin:0;">
             <i class="fa fa-line-chart text-primary"></i>
             Infrastructure &amp; SLA Reporter
-            <small class="text-muted">v5.0</small>
+            <small class="text-muted">v5.1</small>
         </h3>
         <div>
             <span class="label label-primary">{{ count($tasks) }} Task(s)</span>
@@ -118,10 +118,12 @@
                                     @if(!empty($t['include_power_ups'])) <span class="label label-warning">Power</span> @endif
                                     @if(!empty($t['include_security_wifi'])) <span class="label label-primary">Wi-Fi/Apps</span> @endif
                                     @if(!empty($t['include_sla'])) <span class="label label-info">SLA {{ $t['sla_window'] }}</span> @endif
-                                    <div style="margin-top:4px;font-size:11px;">
-                                        <span class="badge">{{ count($t['ports']) }} Ports</span>
-                                        <span class="badge">{{ count($t['pinned_graphs'] ?? []) }} Device Graphs</span>
-                                    </div>
+<div style="margin-top:4px;font-size:11px;">
+<span class="label label-danger">{{ strtoupper($t['report_format'] ?? 'pdf') }}</span>
+<span class="badge" style="background:#b91c1c;">{{ count($t['critical_assets'] ?? []) }} VIP</span>
+<span class="badge">{{ count($t['ports']) }} Ports</span>
+<span class="badge">{{ count($t['pinned_graphs'] ?? []) }} Graphs</span>
+</div>
                                 </td>
                                 <td style="font-size:12px;">
                                     @if(!empty($t['last_run_at']))
@@ -134,6 +136,7 @@
                                 <td>
                                     <a href="{{ $plugin_url }}?tab=edit&task_id={{ urlencode($t['id']) }}" class="btn btn-xs btn-primary"><i class="fa fa-pencil"></i> Edit</a>
                                     <a href="{{ $plugin_url }}?action=preview&task_id={{ urlencode($t['id']) }}" target="_blank" class="btn btn-xs btn-default"><i class="fa fa-eye"></i> Preview</a>
+<a href="{{ $plugin_url }}?action=download_pdf&task_id={{ urlencode($t['id']) }}" target="_blank" class="btn btn-xs btn-danger" title="Open A4 PDF"><i class="fa fa-file-pdf-o"></i> PDF</a>
                                     <form method="POST" action="{{ $action_url }}" style="display:inline;">
                                         @csrf
                                         <input type="hidden" name="action" value="run_archive_now">
@@ -231,12 +234,9 @@
                                 <div class="text-muted" style="font-size:11px;">{{ $selectedArchive['created_at'] ?? '' }}</div>
                             </div>
                             <div>
-                                <button type="button" class="btn btn-xs btn-default" onclick="var f=document.getElementById('archiveViewerFrame'); if(f && f.contentWindow){ f.contentWindow.focus(); f.contentWindow.print(); }">
-                                    <i class="fa fa-print"></i> Print / PDF
-                                </button>
-                                <a href="{{ $plugin_url }}?action=view_archive&archive_id={{ urlencode($selectedArchive['id']) }}" target="_blank" class="btn btn-xs btn-info">
-                                    <i class="fa fa-external-link"></i> Open Standalone
-                                </a>
+<a href="{{ $plugin_url }}?action=download_archive_pdf&archive_id={{ urlencode($selectedArchive['id']) }}" target="_blank" class="btn btn-xs btn-danger"><i class="fa fa-file-pdf-o"></i> Open PDF</a>
+<a href="{{ $plugin_url }}?action=download_archive_pdf&archive_id={{ urlencode($selectedArchive['id']) }}&dl=1" class="btn btn-xs btn-default"><i class="fa fa-download"></i> PDF</a>
+<a href="{{ $plugin_url }}?action=view_archive&archive_id={{ urlencode($selectedArchive['id']) }}" target="_blank" class="btn btn-xs btn-info"><i class="fa fa-external-link"></i> Open HTML</a>
                                 <form method="POST" action="{{ $action_url }}" style="display:inline;" class="form-inline">
                                     @csrf
                                     <input type="hidden" name="action" value="resend_archive">
@@ -289,9 +289,8 @@
                             </button>
                         </form>
                     @endforeach
-                    <a href="{{ $plugin_url }}?action=preview&task_id={{ urlencode($currentTask['id']) }}" target="_blank" class="btn btn-xs btn-warning" style="margin-left:8px;">
-                        <i class="fa fa-eye"></i> Preview HTML
-                    </a>
+<a href="{{ $plugin_url }}?action=preview&task_id={{ urlencode($currentTask['id']) }}" target="_blank" class="btn btn-xs btn-warning" style="margin-left:8px;"><i class="fa fa-eye"></i> Preview Cockpit</a>
+<a href="{{ $plugin_url }}?action=download_pdf&task_id={{ urlencode($currentTask['id']) }}" target="_blank" class="btn btn-xs btn-danger" style="margin-left:4px;"><i class="fa fa-file-pdf-o"></i> Preview A4 PDF</a>
                 </div>
             </div>
         </div>
@@ -373,16 +372,28 @@
                                 </div>
                             </div>
 
-                            <div class="checkbox" style="margin-top:0;">
-                                <label style="margin-right:15px;">
-                                    <input type="checkbox" name="include_kpi_banner" value="1" {{ !empty($currentTask['include_kpi_banner']) ? 'checked' : '' }}>
-                                    <strong>KPI Weather Banner + Delta (&Delta;)</strong>
-                                </label>
-                                <label>
-                                    <input type="checkbox" name="archive_on_run" value="1" {{ !empty($currentTask['archive_on_run']) ? 'checked' : '' }}>
-                                    <strong>Auto-archive in Report Center</strong>
-                                </label>
-                            </div>
+<div class="row" style="margin-bottom:8px;">
+<div class="col-sm-7 form-group" style="margin-bottom:4px;">
+<label style="font-size:12px;"><i class="fa fa-file-pdf-o text-danger"></i> Report &amp; Email Format</label>
+@php $rf = $currentTask['report_format'] ?? 'pdf'; @endphp
+<select name="report_format" class="form-control input-sm">
+<option value="pdf" {{ $rf === 'pdf' ? 'selected' : '' }}>A4 PDF Attachment + Executive Summary (Recommended)</option>
+<option value="pdf_html" {{ $rf === 'pdf_html' ? 'selected' : '' }}>A4 PDF Attachment + Full Inline HTML</option>
+<option value="html" {{ $rf === 'html' ? 'selected' : '' }}>Inline HTML Email Only (Legacy)</option>
+</select>
+</div>
+<div class="col-sm-5 form-group" style="margin-bottom:4px;padding-top:20px;">
+<label style="font-weight:normal;font-size:12px;">
+<input type="checkbox" name="append_date_subject" value="1" {{ !empty($currentTask['append_date_subject']) ? 'checked' : '' }}>
+<strong>Date in Subject</strong> <small class="text-muted">(anti-Gmail clip)</small>
+</label>
+</div>
+</div>
+<div class="checkbox" style="margin-top:0;">
+<label style="margin-right:12px;"><input type="checkbox" name="include_kpi_banner" value="1" {{ !empty($currentTask['include_kpi_banner']) ? 'checked' : '' }}> <strong>KPI Cockpit (&Delta;)</strong></label>
+<label style="margin-right:12px;"><input type="checkbox" name="include_critical_assets" value="1" {{ !empty($currentTask['include_critical_assets']) ? 'checked' : '' }}> <strong>Critical Assets Focus</strong></label>
+<label><input type="checkbox" name="archive_on_run" value="1" {{ !empty($currentTask['archive_on_run']) ? 'checked' : '' }}> <strong>Auto-archive (HTML + PDF)</strong></label>
+</div>
                         </div>
                     </div>
 
@@ -533,9 +544,98 @@
                 </form>
             </div>
 
-            <!-- RIGHT COLUMN: Pinned Ports & Pinned Device Graphs -->
-            <div class="col-md-6">
-                <!-- Pinned Interfaces -->
+<!-- RIGHT COLUMN: Critical Assets, Pinned Ports & Pinned Device Graphs -->
+<div class="col-md-6">
+<div class="panel panel-danger">
+<div class="panel-heading">
+<strong><i class="fa fa-star"></i> Critical Assets Focus — VIP Devices ({{ count($currentTask['critical_assets'] ?? []) }})</strong>
+<span class="pull-right" style="font-size:11px;color:#991b1b;">Auto KPIs &amp; RRD by Role</span>
+</div>
+<div class="panel-body">
+<p class="text-muted" style="font-size:11.5px;margin-top:0;">Highlight Firewalls, Core Switches/Routers, WLCs, SAN Storage, UPS, or Hypervisors right after Page 1 with role-tailored SQL metrics and RRD graphs.</p>
+<form method="POST" action="{{ $action_url }}" id="addCriticalAssetForm">
+@csrf
+<input type="hidden" name="action" value="add_critical_asset_to_task">
+<input type="hidden" name="task_id" value="{{ $currentTask['id'] }}">
+<input type="hidden" name="device_id" id="caDeviceId">
+<input type="hidden" name="hostname" id="caDeviceHost">
+<div class="form-group" style="position:relative;margin-bottom:8px;">
+<label style="font-size:12px;">1. Search Critical Device</label>
+<input type="text" id="caSearchInput" class="form-control input-sm" placeholder="Type hostname, sysName, OS (e.g. fw-irl, core, wlc, sc5020, ups)..." autocomplete="off">
+<div id="caSearchResults" class="list-group" style="position:absolute;z-index:1000;width:100%;max-height:220px;overflow-y:auto;display:none;box-shadow:0 4px 10px rgba(0,0,0,0.15);"></div>
+</div>
+<div class="row">
+<div class="col-sm-5 form-group" style="margin-bottom:8px;">
+<label style="font-size:12px;">2. Asset Profile</label>
+<select name="role" class="form-control input-sm">
+<option value="auto">Auto-Detect (by Type / OS)</option>
+<option value="firewall">Firewall / Security</option>
+<option value="network">Core Switch / Router</option>
+<option value="wireless">Wireless Controller</option>
+<option value="storage">Storage SAN / NAS</option>
+<option value="power">UPS / PDU Power</option>
+<option value="server">Server / Hypervisor</option>
+</select>
+</div>
+<div class="col-sm-4 form-group" style="margin-bottom:8px;">
+<label style="font-size:12px;">3. Label <small class="text-muted">(opt.)</small></label>
+<input type="text" name="label" class="form-control input-sm" placeholder="e.g. Core FW Irlande">
+</div>
+<div class="col-sm-3 form-group" style="margin-bottom:8px;">
+<label style="font-size:12px;">4. Max RRD</label>
+<select name="max_graphs" class="form-control input-sm">
+<option value="2" selected>2 Graphs</option>
+<option value="1">1 Graph</option>
+<option value="3">3 Graphs</option>
+<option value="4">4 Graphs</option>
+</select>
+</div>
+</div>
+<div class="form-group" style="margin-bottom:8px;">
+<label style="font-size:11.5px;">Graph Override <small class="text-muted">(empty = smart auto-selection, or click detected tags)</small></label>
+<input type="text" name="graphs" id="caGraphsInput" class="form-control input-sm" placeholder="Auto (or comma-separated graph names)">
+<div id="caDetectedGraphs" style="margin-top:4px;font-size:11px;"></div>
+</div>
+<button type="submit" class="btn btn-danger btn-xs"><i class="fa fa-plus"></i> Add Critical Asset</button>
+</form>
+<hr style="margin:10px 0;">
+<table class="table table-condensed table-striped" style="font-size:12px;margin-bottom:0;">
+<thead><tr><th>VIP Device</th><th>Role</th><th>Graphs</th><th style="text-align:right;width:105px;">Actions</th></tr></thead>
+<tbody>
+@forelse(($currentTask['critical_assets'] ?? []) as $caIdx => $caItem)
+<tr>
+<td>
+<strong>{{ ($caItem['label'] ?? '') !== '' ? $caItem['label'] : $caItem['hostname'] }}</strong>
+@if(!empty($caItem['label']))<div class="text-muted" style="font-size:10.5px;">{{ $caItem['hostname'] }}</div>@endif
+</td>
+<td><span class="label label-default">{{ strtoupper($caItem['role'] ?? 'auto') }}</span></td>
+<td style="font-size:11px;">
+@if(!empty($caItem['graphs']))<code>{{ implode(', ', $caItem['graphs']) }}</code>
+@else<span class="text-success">Auto (max {{ (int) ($caItem['max_graphs'] ?? 2) }})</span>@endif
+</td>
+<td style="text-align:right;white-space:nowrap;">
+<form method="POST" action="{{ $action_url }}" style="display:inline;">@csrf
+<input type="hidden" name="action" value="move_critical_asset_in_task"><input type="hidden" name="task_id" value="{{ $currentTask['id'] }}"><input type="hidden" name="asset_index" value="{{ $caIdx }}"><input type="hidden" name="direction" value="up">
+<button type="submit" class="btn btn-xs btn-default"><i class="fa fa-arrow-up"></i></button>
+</form>
+<form method="POST" action="{{ $action_url }}" style="display:inline;">@csrf
+<input type="hidden" name="action" value="move_critical_asset_in_task"><input type="hidden" name="task_id" value="{{ $currentTask['id'] }}"><input type="hidden" name="asset_index" value="{{ $caIdx }}"><input type="hidden" name="direction" value="down">
+<button type="submit" class="btn btn-xs btn-default"><i class="fa fa-arrow-down"></i></button>
+</form>
+<form method="POST" action="{{ $action_url }}" style="display:inline;">@csrf
+<input type="hidden" name="action" value="delete_critical_asset_from_task"><input type="hidden" name="task_id" value="{{ $currentTask['id'] }}"><input type="hidden" name="asset_index" value="{{ $caIdx }}">
+<button type="submit" class="btn btn-xs btn-danger"><i class="fa fa-trash"></i></button>
+</form>
+</td>
+</tr>
+@empty
+<tr><td colspan="4" class="text-muted">No critical assets selected yet.</td></tr>
+@endforelse
+</tbody>
+</table>
+</div>
+</div>
+<!-- Pinned Interfaces -->
                 <div class="panel panel-primary">
                     <div class="panel-heading"><strong><i class="fa fa-plug"></i> Pinned Port Graphs ({{ count($currentTask['ports']) }})</strong></div>
                     <div class="panel-body">
@@ -1002,6 +1102,56 @@
     // Device search + dynamic device graph discovery AJAX
     var devInput  = document.getElementById('deviceSearchInput');
     var devRes    = document.getElementById('deviceSearchResults');
+    var caInput = document.getElementById('caSearchInput'), caRes = document.getElementById('caSearchResults'), caGraphs = document.getElementById('caGraphsInput'), caTags = document.getElementById('caDetectedGraphs'), caTimer = null;
+    if (caInput && caRes) {
+        caInput.addEventListener('input', function () {
+            clearTimeout(caTimer);
+            var q = caInput.value.trim();
+            if (q.length < 2) { caRes.style.display = 'none'; return; }
+            caTimer = setTimeout(function () {
+                fetch(pluginUrl + '?action=search_devices&q=' + encodeURIComponent(q), { credentials: 'same-origin' })
+                    .then(function (r) { return r.json(); })
+                    .then(function (items) {
+                        caRes.innerHTML = '';
+                        if (!Array.isArray(items) || !items.length) { caRes.style.display = 'none'; return; }
+                        items.forEach(function (it) {
+                            var a = document.createElement('a');
+                            a.href = '#'; a.className = 'list-group-item'; a.style.cssText = 'padding:6px 10px;font-size:12px;';
+                            a.textContent = it.label;
+                            a.onclick = function (e) {
+                                e.preventDefault();
+                                document.getElementById('caDeviceId').value = it.device_id;
+                                document.getElementById('caDeviceHost').value = it.hostname;
+                                caInput.value = it.label; caRes.style.display = 'none';
+                                if (caTags) {
+                                    caTags.innerHTML = '<span class="text-muted">Detecting RRD graphs...</span>';
+                                    fetch(pluginUrl + '?action=device_graphs&device_id=' + encodeURIComponent(it.device_id), { credentials: 'same-origin' })
+                                        .then(function (r) { return r.json(); })
+                                        .then(function (graphs) {
+                                            caTags.innerHTML = '';
+                                            if (!Array.isArray(graphs)) return;
+                                            graphs.forEach(function (g) {
+                                                var sp = document.createElement('span');
+                                                sp.className = 'label label-info'; sp.style.cssText = 'margin:0 4px 3px 0;cursor:pointer;display:inline-block;';
+                                                sp.textContent = '+ ' + g;
+                                                sp.onclick = function () {
+                                                    if (!caGraphs) return;
+                                                    var cur = caGraphs.value.trim(), parts = cur ? cur.split(/[\s,;]+/) : [];
+                                                    if (parts.indexOf(g) === -1) { parts.push(g); caGraphs.value = parts.join(', '); }
+                                                };
+                                                caTags.appendChild(sp);
+                                            });
+                                        });
+                                }
+                            };
+                            caRes.appendChild(a);
+                        });
+                        caRes.style.display = 'block';
+                    });
+            }, 250);
+        });
+    }
+
     var graphSel  = document.getElementById('deviceGraphSelect');
     var graphLbl  = document.getElementById('deviceGraphLabel');
     var devTimer  = null;

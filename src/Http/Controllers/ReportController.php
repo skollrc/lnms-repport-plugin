@@ -13,6 +13,8 @@ use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Contracts\View\View;
 use Skollrc\LnmsRepportPlugin\Services\ArchiveService;
+use Skollrc\LnmsRepportPlugin\Services\CriticalAssetService;
+use Skollrc\LnmsRepportPlugin\Services\PdfReportService;
 use Skollrc\LnmsRepportPlugin\Services\AvailabilityService;
 use Skollrc\LnmsRepportPlugin\Services\InfraReportService;
 use Skollrc\LnmsRepportPlugin\Services\ReportGeneratorService;
@@ -65,6 +67,12 @@ class ReportController extends Controller
         }
         if ($action === 'view_archive') {
             return $this->viewArchive((string) $request->query('archive_id', ''), $archives);
+        }
+        if ($action === 'download_pdf') {
+            return $this->downloadPdf((string) $request->query('task_id', ''), $request->boolean('dl'), $store, $availability, $archives);
+        }
+        if ($action === 'download_archive_pdf') {
+            return $this->downloadArchivePdf((string) $request->query('archive_id', ''), $request->boolean('dl'), $archives);
         }
         if ($action === 'test_send' && $request->query('ajax') === '1') {
             return $this->testSendAjax((string) $request->query('task_id', ''), $store, $availability, $archives);
@@ -202,8 +210,11 @@ class ReportController extends Controller
                     $task['img_width']               = (int) $request->input('img_width', 900);
                     $task['img_height']              = (int) $request->input('img_height', 225);
                     $task['layout_columns']          = (int) $request->input('layout_columns', 1);
+                    $task['report_format']           = (string) $request->input('report_format', 'pdf');
+                    $task['append_date_subject']     = $request->boolean('append_date_subject');
                     $task['archive_on_run']          = $request->boolean('archive_on_run');
                     $task['include_kpi_banner']      = $request->boolean('include_kpi_banner');
+                    $task['include_critical_assets'] = $request->boolean('include_critical_assets');
                     $task['exclude_regex']           = trim((string) $request->input('exclude_regex', ''));
                     $task['exclude_stale_days']      = (int) $request->input('exclude_stale_days', 30);
                     $task['strip_domain']            = trim((string) $request->input('strip_domain', ''));
@@ -277,6 +288,80 @@ class ReportController extends Controller
                 $swap = $dir === 'down' ? $idx + 1 : $idx - 1;
                 if ($task !== null && isset($task['ports'][$idx], $task['ports'][$swap])) {
                     [$task['ports'][$idx], $task['ports'][$swap]] = [$task['ports'][$swap], $task['ports'][$idx]];
+                    $store->saveTask($editTaskId, $task);
+                    $activeTab = 'edit';
+                }
+            } elseif ($action === 'add_critical_asset_to_task') {
+                $task     = $store->getTask($editTaskId);
+                $deviceId = (int) $request->input('device_id', 0);
+                $hostname = trim((string) $request->input('hostname', ''));
+                $role     = strtolower(trim((string) $request->input('role', 'auto')));
+                $label    = trim((string) $request->input('label', ''));
+                $maxG     = max(1, min(4, (int) $request->input('max_graphs', 2)));
+                $graphs   = $request->input('graphs', []);
+                if (! is_array($graphs)) {
+                    $graphs = preg_split('/[\s,;]+/', trim((string) $graphs)) ?: [];
+                }
+                if ($task !== null && ($deviceId > 0 || $hostname !== '')) {
+                    $task['critical_assets'] = is_array($task['critical_assets'] ?? null) ? $task['critical_assets'] : [];
+                    $entry = [
+                        'device_id'  => $deviceId,
+                        'hostname'   => $hostname,
+                        'role'       => $role,
+                        'label'      => $label,
+                        'max_graphs' => $maxG,
+                        'graphs'     => array_values(array_filter(array_map('strval', $graphs))),
+                    ];
+                    $updated = false;
+                    foreach ($task['critical_assets'] as $k => $existing) {
+                        if (($deviceId > 0 && (int) ($existing['device_id'] ?? 0) === $deviceId)
+                            || ($hostname !== '' && strcasecmp((string) ($existing['hostname'] ?? ''), $hostname) === 0)) {
+                            $task['critical_assets'][$k] = $entry;
+                            $updated = true;
+                            break;
+                        }
+                    }
+                    if (! $updated) {
+                        $task['critical_assets'][] = $entry;
+                    }
+                    $task['include_critical_assets'] = true;
+                    $store->saveTask($editTaskId, $task);
+                    $flashSuccess = ($updated ? 'Updated' : 'Added') . ' critical asset [' . ($hostname ?: "Device #{$deviceId}") . '].';
+                    $activeTab    = 'edit';
+                }
+            } elseif ($action === 'update_critical_asset_in_task') {
+                $task = $store->getTask($editTaskId);
+                $idx  = (int) $request->input('asset_index', -1);
+                if ($task !== null && isset($task['critical_assets'][$idx])) {
+                    $task['critical_assets'][$idx]['role']       = strtolower(trim((string) $request->input('role', 'auto')));
+                    $task['critical_assets'][$idx]['label']      = trim((string) $request->input('label', ''));
+                    $task['critical_assets'][$idx]['max_graphs'] = max(1, min(4, (int) $request->input('max_graphs', 2)));
+                    if ($request->has('graphs_csv')) {
+                        $rawCsv = trim((string) $request->input('graphs_csv', ''));
+                        $task['critical_assets'][$idx]['graphs'] = $rawCsv !== ''
+                            ? array_values(array_filter(preg_split('/[\s,;]+/', $rawCsv) ?: []))
+                            : [];
+                    }
+                    $store->saveTask($editTaskId, $task);
+                    $flashSuccess = 'Critical asset updated.';
+                    $activeTab    = 'edit';
+                }
+            } elseif ($action === 'delete_critical_asset_from_task') {
+                $task = $store->getTask($editTaskId);
+                $idx  = (int) $request->input('asset_index', -1);
+                if ($task !== null && isset($task['critical_assets'][$idx])) {
+                    array_splice($task['critical_assets'], $idx, 1);
+                    $store->saveTask($editTaskId, $task);
+                    $flashSuccess = 'Critical asset removed.';
+                    $activeTab    = 'edit';
+                }
+            } elseif ($action === 'move_critical_asset_in_task') {
+                $task = $store->getTask($editTaskId);
+                $idx  = (int) $request->input('asset_index', -1);
+                $dir  = (string) $request->input('direction', 'up');
+                $swap = $dir === 'down' ? $idx + 1 : $idx - 1;
+                if ($task !== null && isset($task['critical_assets'][$idx], $task['critical_assets'][$swap])) {
+                    [$task['critical_assets'][$idx], $task['critical_assets'][$swap]] = [$task['critical_assets'][$swap], $task['critical_assets'][$idx]];
                     $store->saveTask($editTaskId, $task);
                     $activeTab = 'edit';
                 }
@@ -357,7 +442,8 @@ class ReportController extends Controller
                 if ($meta && $html !== null) {
                     $target = $receiver !== '' ? $receiver : (string) ($meta['recipients'] ?? '');
                     $gen    = new ReportGeneratorService($store->getGlobalConfig(), $availability, new InfraReportService(), $archives);
-                    $res    = $gen->resendArchivedHtml($target, '[Resent] ' . ($meta['subject'] ?? 'Report'), $html);
+                    $pdfBin = $archives->getSnapshotPdf($archId);
+                    $res    = $gen->resendArchivedHtml($target, '[Resent] ' . ($meta['subject'] ?? 'Report'), $html, $pdfBin, 'LibreNMS_Report_' . $archId . '.pdf');
                     $store->appendLog('[RESEND ARCHIVE] ' . $archId . ': ' . ($res['message'] ?? ''));
                     if (! empty($res['success'])) {
                         $flashSuccess = $res['message'];
@@ -413,6 +499,58 @@ class ReportController extends Controller
             return response('<p style="font-family:sans-serif;padding:20px;color:#64748b;">Archived report not found.</p>', 404, ['Content-Type' => 'text/html; charset=UTF-8']);
         }
         return response($html, 200, ['Content-Type' => 'text/html; charset=UTF-8']);
+    }
+
+    private function downloadPdf(string $taskId, bool $forceDownload, TaskStore $store, AvailabilityService $availability, ArchiveService $archives): Response
+    {
+        $task = $store->getTask($taskId);
+        if ($task === null) {
+            return response('<h3>Task not found.</h3>', 404, ['Content-Type' => 'text/html; charset=UTF-8']);
+        }
+        $gen = new ReportGeneratorService($store->getGlobalConfig(), $availability, new InfraReportService(), $archives);
+        $res = $gen->generateAndSend($task, false, false, true);
+        if (! empty($res['success']) && ! empty($res['pdf_bytes'])) {
+            $fname = (string) ($res['pdf_filename'] ?? ('LibreNMS_Report_' . $taskId . '.pdf'));
+            $disp  = ($forceDownload ? 'attachment' : 'inline') . '; filename="' . addslashes($fname) . '"';
+            return response((string) $res['pdf_bytes'], 200, [
+                'Content-Type'        => 'application/pdf',
+                'Content-Disposition' => $disp,
+                'Cache-Control'       => 'private, max-age=0, must-revalidate',
+            ]);
+        }
+        $msg = htmlspecialchars((string) ($res['message'] ?? 'PDF generation failed.'), ENT_QUOTES, 'UTF-8');
+        return response("<div style='font-family:sans-serif;padding:20px;color:#b91c1c;'><h3>PDF Error</h3><p>{$msg}</p></div>", 500, ['Content-Type' => 'text/html; charset=UTF-8']);
+    }
+
+    private function downloadArchivePdf(string $archiveId, bool $forceDownload, ArchiveService $archives): Response
+    {
+        $pdf = $archives->getSnapshotPdf($archiveId);
+        if ($pdf === null) {
+            $html = $archives->getSnapshotHtml($archiveId);
+            if ($html !== null && class_exists(\Dompdf\Dompdf::class)) {
+                try {
+                    $opt = new \Dompdf\Options();
+                    $opt->setIsRemoteEnabled(false);
+                    $opt->setDefaultFont('DejaVu Sans');
+                    $dom = new \Dompdf\Dompdf($opt);
+                    $dom->loadHtml($html, 'UTF-8');
+                    $dom->setPaper('A4', 'portrait');
+                    $dom->render();
+                    $pdf = (string) $dom->output();
+                } catch (\Throwable) {
+                    $pdf = null;
+                }
+            }
+        }
+        if ($pdf === null) {
+            return response('<p style="font-family:sans-serif;padding:20px;color:#b91c1c;">Archived PDF report not available.</p>', 404, ['Content-Type' => 'text/html; charset=UTF-8']);
+        }
+        $fname = 'LibreNMS_Archive_' . preg_replace('/[^a-zA-Z0-9_-]/', '_', $archiveId) . '.pdf';
+        $disp  = ($forceDownload ? 'attachment' : 'inline') . '; filename="' . $fname . '"';
+        return response($pdf, 200, [
+            'Content-Type'        => 'application/pdf',
+            'Content-Disposition' => $disp,
+        ]);
     }
 
     private function testSendAjax(string $taskId, TaskStore $store, AvailabilityService $availability, ArchiveService $archives): JsonResponse

@@ -466,6 +466,50 @@ class TaskStore
             $powerMode = 'exceptions';
         }
 
+        $reportFormat = strtolower((string) ($task['report_format'] ?? 'pdf'));
+        if (! in_array($reportFormat, ['pdf', 'pdf_html', 'html'], true)) {
+            $reportFormat = 'pdf';
+        }
+
+        $criticalAssets = [];
+        if (is_array($task['critical_assets'] ?? null)) {
+            foreach ($task['critical_assets'] as $ca) {
+                if (! is_array($ca)) {
+                    continue;
+                }
+                $did  = (int) ($ca['device_id'] ?? 0);
+                $host = trim((string) ($ca['hostname'] ?? ''));
+                if ($did <= 0 && $host === '') {
+                    continue;
+                }
+                $role = strtolower(trim((string) ($ca['role'] ?? 'auto')));
+                if (! in_array($role, ['auto', 'firewall', 'network', 'wireless', 'storage', 'power', 'server'], true)) {
+                    $role = 'auto';
+                }
+                $rawGraphs = $ca['graphs'] ?? [];
+                if (is_string($rawGraphs)) {
+                    $rawGraphs = preg_split('/[\s,;]+/', trim($rawGraphs)) ?: [];
+                }
+                $graphs = [];
+                if (is_array($rawGraphs)) {
+                    foreach ($rawGraphs as $g) {
+                        $cg = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) $g);
+                        if ($cg !== '') {
+                            $graphs[] = $cg;
+                        }
+                    }
+                }
+                $criticalAssets[] = [
+                    'device_id'  => $did,
+                    'hostname'   => $host,
+                    'role'       => $role,
+                    'label'      => trim((string) ($ca['label'] ?? '')),
+                    'graphs'     => array_values(array_unique($graphs)),
+                    'max_graphs' => max(1, min(4, (int) ($ca['max_graphs'] ?? 2))),
+                ];
+            }
+        }
+
         return [
             'id'                      => $id,
             'name'                    => $name,
@@ -477,8 +521,11 @@ class TaskStore
             'img_width'               => max(300, min(2000, (int) ($task['img_width'] ?? 900))),
             'img_height'              => max(100, min(1000, (int) ($task['img_height'] ?? 225))),
             'layout_columns'          => ((int) ($task['layout_columns'] ?? 1) === 2) ? 2 : 1,
+            'report_format'           => $reportFormat,
+            'append_date_subject'     => array_key_exists('append_date_subject', $task) ? (bool) $task['append_date_subject'] : true,
             'archive_on_run'          => array_key_exists('archive_on_run', $task) ? (bool) $task['archive_on_run'] : true,
             'include_kpi_banner'      => array_key_exists('include_kpi_banner', $task) ? (bool) $task['include_kpi_banner'] : true,
+            'include_critical_assets' => array_key_exists('include_critical_assets', $task) ? (bool) $task['include_critical_assets'] : true,
 
             // Scope & Hygiene Filters
             'exclude_regex'           => trim((string) ($task['exclude_regex'] ?? '')),
@@ -528,7 +575,8 @@ class TaskStore
             'last_run_status'         => $task['last_run_status'] ?? null,
             'last_run_minute'         => $task['last_run_minute'] ?? null,
 
-            // Pinned Charts
+            // Critical Assets & Pinned Charts
+            'critical_assets'         => $criticalAssets,
             'ports'                   => is_array($task['ports'] ?? null) ? array_values($task['ports']) : [],
             'pinned_graphs'           => is_array($task['pinned_graphs'] ?? null) ? array_values($task['pinned_graphs']) : [],
         ];

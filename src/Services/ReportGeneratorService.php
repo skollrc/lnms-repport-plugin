@@ -12,24 +12,30 @@ class ReportGeneratorService
     protected AvailabilityService $availabilityService;
     protected InfraReportService $infraReportService;
     protected ArchiveService $archiveService;
+    protected CriticalAssetService $criticalAssetService;
+    protected PdfReportService $pdfReportService;
 
     public function __construct(
         array $config,
         ?AvailabilityService $availabilityService = null,
         ?InfraReportService $infraReportService = null,
-        ?ArchiveService $archiveService = null
+        ?ArchiveService $archiveService = null,
+        ?CriticalAssetService $criticalAssetService = null,
+        ?PdfReportService $pdfReportService = null
     ) {
-        $this->config              = $config;
-        $this->availabilityService = $availabilityService ?: new AvailabilityService();
-        $this->infraReportService  = $infraReportService ?: new InfraReportService();
-        $this->archiveService      = $archiveService ?: new ArchiveService();
-        $this->librenmsMail        = $this->loadLibreNmsMailConfig();
+        $this->config               = $config;
+        $this->availabilityService  = $availabilityService ?: new AvailabilityService();
+        $this->infraReportService   = $infraReportService ?: new InfraReportService();
+        $this->archiveService       = $archiveService ?: new ArchiveService();
+        $this->criticalAssetService = $criticalAssetService ?: new CriticalAssetService();
+        $this->pdfReportService     = $pdfReportService ?: new PdfReportService();
+        $this->librenmsMail         = $this->loadLibreNmsMailConfig();
     }
 
     /**
-     * Generate HTML preview, archive-only snapshot, or send the report email.
+     * Generate Web preview, PDF binary, archive snapshot, or deliver report email (PDF / HTML).
      */
-    public function generateAndSend(array $task, bool $isPreview = false, bool $archiveOnly = false): array
+    public function generateAndSend(array $task, bool $isPreview = false, bool $archiveOnly = false, bool $pdfOnly = false): array
     {
         $librenmsUrl   = rtrim((string) ($this->config['librenms_url'] ?? 'http://127.0.0.1'), '/');
         $apiToken      = (string) ($this->config['api_token'] ?? '');
@@ -56,10 +62,12 @@ class ReportGeneratorService
             || ! empty($task['include_power_ups'])
             || ! empty($task['include_security_wifi']);
 
-        if (empty($ports) && empty($pinnedGraphs) && ! $includeSla && ! $includeInfra) {
+        $hasCritAssets = ! empty($task['include_critical_assets']) && ! empty($task['critical_assets']) && is_array($task['critical_assets']);
+
+        if (empty($ports) && empty($pinnedGraphs) && ! $hasCritAssets && ! $includeSla && ! $includeInfra) {
             return [
                 'success' => false,
-                'message' => 'This task has no enabled report sections, ports, or pinned graphs.',
+                'message' => 'This task has no enabled report sections, critical assets, ports, or pinned graphs.',
             ];
         }
 
@@ -187,42 +195,118 @@ class ReportGeneratorService
             ]);
         }
 
-        // 4. KPIs, Delta vs Previous Snapshot, and Modular Infra Sections
+        // 4. Critical Assets Auto-Profiling & Key RRD Graphs
+        $criticalAssets = $this->criticalAssetService->collectAssets($task, $slaData);
+        if (! empty($criticalAssets) && $apiToken !== '') {
+            $caQuery = http_build_query([
+                'from'       => $fromTime,
+                'to'         => $toTime,
+                'width'      => 760,
+                'height'     => 220,
+                'graph_type' => 'png',
+            ]);
+            foreach ($criticalAssets as &$ca) {
+                $maxG     = max(1, min(4, (int) ($ca['max_graphs'] ?? 2)));
+                $did      = (int) ($ca['device_id'] ?? 0);
+                $host     = (string) ($ca['hostname'] ?? '');
+                $caCharts = [];
+                foreach (($ca['graph_candidates'] ?? []) as $cand) {
+                    if (count($caCharts) >= $maxG) {
+                        break;
+                    }
+                    $gName  = $this->normalizeDeviceGraphName((string) $cand);
+                    $target = $did > 0 ? (string) $did : rawurlencode($host);
+                    try {
+                        $bytes = $this->httpGetRaw("{$librenmsUrl}/api/v0/devices/{$target}/{$gName}?{$caQuery}", $apiToken, $verifyTls);
+                        $sub   = $bytes ? $this->detectRasterSubtype($bytes) : null;
+                        if (! $sub && $host !== '' && $did > 0) {
+                            $bytes = $this->httpGetRaw("{$librenmsUrl}/api/v0/devices/" . rawurlencode($host) . "/{$gName}?{$caQuery}", $apiToken, $verifyTls);
+                            $sub   = $bytes ? $this->detectRasterSubtype($bytes) : null;
+                        }
+                        if ($bytes && $sub) {
+                            $caCharts[] = [
+                                'graph'   => $gName,
+                                'title'   => CriticalAssetService::humanGraphLabel($gName),
+                                'cid'     => $this->generateCid(),
+                                'bytes'   => $bytes,
+                                'subtype' => $sub,
+                            ];
+                            $logs[] = "CriticalAsset {$ca['short_host']} ({$gName}): fetched [{$sub}]";
+                        }
+                    } catch (Exception $e) {
+                        $logs[] = "CriticalAsset {$ca['short_host']} ({$gName}): {$e->getMessage()}";
+                    }
+                    usleep(80000);
+                }
+                $ca['charts'] = $caCharts;
+            }
+            unset($ca);
+        }
+
+        // 5. KPIs, Delta vs Previous Snapshot & Visual Cockpit / PDF Payload
         $publicBaseUrl = $this->resolvePublicBaseUrl($librenmsUrl);
         $prevSnap      = ! empty($task['id']) ? $this->archiveService->getLatestSnapshotForTask((string) $task['id']) : null;
         $previousKpis  = is_array($prevSnap['kpis'] ?? null) ? $prevSnap['kpis'] : null;
         $currentKpis   = $this->infraReportService->extractKpis($task, $slaData);
+        $sections      = $this->collectStructuredSections($task);
+        $generatedAt   = date('Y-m-d H:i:s');
 
-        $infraHtml = '';
-        if ($includeInfra) {
-            $infraHtml = $this->infraReportService->renderHtmlBlocks($task, $publicBaseUrl, $previousKpis, $currentKpis);
+        $payload = [
+            'task'            => $task,
+            'subject'         => $subject,
+            'generated_at'    => $generatedAt,
+            'current_kpis'    => $currentKpis,
+            'previous_kpis'   => $previousKpis,
+            'sections'        => $sections,
+            'sla_data'        => $slaData,
+            'critical_assets' => $criticalAssets,
+            'pinned_charts'   => $fetchedCharts,
+        ];
+
+        $safeTaskId  = preg_replace('/[^a-zA-Z0-9_-]/', '_', (string) ($task['id'] ?? 'report')) ?: 'report';
+        $pdfFilename = 'LibreNMS_Report_' . $safeTaskId . '_' . date('Y-m-d_Hi') . '.pdf';
+
+        if ($pdfOnly) {
+            try {
+                return [
+                    'success'      => true,
+                    'message'      => 'PDF generated.',
+                    'pdf_bytes'    => $this->pdfReportService->renderPdfBytes($payload),
+                    'pdf_filename' => $pdfFilename,
+                    'logs'         => $logs,
+                ];
+            } catch (\Throwable $e) {
+                return ['success' => false, 'message' => 'PDF generation failed: ' . $e->getMessage(), 'logs' => $logs];
+            }
         }
 
-        if (empty($fetchedCharts) && $slaData === null && $infraHtml === '') {
-            return [
-                'success' => false,
-                'message' => 'No report content could be generated.',
-                'logs'    => $logs,
-            ];
-        }
-
-        $stripDomain = (string) ($task['strip_domain'] ?? '');
-        $archiveHtml = $this->buildHtmlReport($subject, $task, $fetchedCharts, $layoutColumns, true, $slaData, $slaWindow, $slaWorstLimit, $infraHtml, $stripDomain);
+        $visualHtml = $this->pdfReportService->buildReportHtml($payload, false);
 
         if ($isPreview) {
             return [
                 'success' => true,
                 'message' => 'Preview generated.',
-                'html'    => $archiveHtml,
+                'html'    => $visualHtml,
                 'logs'    => $logs,
             ];
         }
 
+        $reportFormat = strtolower((string) ($task['report_format'] ?? 'pdf'));
+        $pdfBytes     = null;
+        if ($archiveOnly || $reportFormat !== 'html' || ! empty($task['archive_on_run'])) {
+            try {
+                $pdfBytes = $this->pdfReportService->renderPdfBytes($payload);
+                $logs[]   = 'PDF A4 report rendered (' . round(strlen($pdfBytes) / 1024, 1) . ' KB).';
+            } catch (\Throwable $e) {
+                $logs[] = 'PDF rendering warning: ' . $e->getMessage();
+            }
+        }
+
         if ($archiveOnly) {
-            $meta = $this->archiveService->saveSnapshot($task, $archiveHtml, $currentKpis, 'archived_only');
+            $meta = $this->archiveService->saveSnapshot($task, $visualHtml, $currentKpis, 'archived_only', $pdfBytes);
             return [
                 'success'    => $meta !== null,
-                'message'    => $meta ? "Snapshot archived ({$meta['id']})." : 'Failed to write snapshot to archive directory.',
+                'message'    => $meta ? "Snapshot archived ({$meta['id']})" . ($pdfBytes ? ' [HTML + PDF].' : '.') : 'Failed to write snapshot to archive directory.',
                 'archive_id' => $meta['id'] ?? null,
                 'logs'       => $logs,
             ];
@@ -236,13 +320,34 @@ class ReportGeneratorService
             ];
         }
 
-        $emailHtml = $this->buildHtmlReport($subject, $task, $fetchedCharts, $layoutColumns, false, $slaData, $slaWindow, $slaWorstLimit, $infraHtml, $stripDomain);
-        $plainText = $this->buildPlainTextAlternative($subject, $fetchedCharts, $slaData, $slaWindow, $currentKpis);
-        $mailRes   = $this->sendCompatibleMail($receiver, $subject, $emailHtml, $plainText, $fetchedCharts);
+        $mailSubject = $subject;
+        if (! empty($task['append_date_subject']) && ! preg_match('/\d{4}-\d{2}-\d{2}|\d{2}\/\d{2}\/\d{4}/', $mailSubject)) {
+            $mailSubject .= ' — ' . date('Y-m-d');
+        }
+
+        $attachments  = [];
+        $inlineCharts = [];
+
+        if ($reportFormat === 'pdf' && $pdfBytes !== null) {
+            $emailHtml     = $this->pdfReportService->buildCompactEmailSummaryHtml($payload, $pdfFilename);
+            $attachments[] = ['bytes' => $pdfBytes, 'filename' => $pdfFilename, 'mime' => 'application/pdf'];
+        } else {
+            $infraHtml    = $includeInfra ? $this->infraReportService->renderHtmlBlocks($task, $publicBaseUrl, $previousKpis, $currentKpis) : '';
+            $stripDomain  = (string) ($task['strip_domain'] ?? '');
+            $emailHtml    = $this->buildHtmlReport($subject, $task, $fetchedCharts, $layoutColumns, false, $slaData, $slaWindow, $slaWorstLimit, $infraHtml, $stripDomain);
+            $inlineCharts = $fetchedCharts;
+            if ($reportFormat === 'pdf_html' && $pdfBytes !== null) {
+                $attachments[] = ['bytes' => $pdfBytes, 'filename' => $pdfFilename, 'mime' => 'application/pdf'];
+            }
+        }
+
+        $plainText = $this->buildPlainTextAlternative($mailSubject, $fetchedCharts, $slaData, $slaWindow, $currentKpis)
+            . ($pdfBytes !== null ? "\n\nAttached PDF Report: {$pdfFilename}" : '');
+        $mailRes   = $this->sendCompatibleMail($receiver, $mailSubject, $emailHtml, $plainText, $inlineCharts, $attachments);
 
         if (! empty($task['archive_on_run'])) {
             $status = ! empty($mailRes['success']) ? 'sent' : 'failed';
-            $meta   = $this->archiveService->saveSnapshot($task, $archiveHtml, $currentKpis, $status);
+            $meta   = $this->archiveService->saveSnapshot($task, $visualHtml, $currentKpis, $status, $pdfBytes);
             if ($meta) {
                 $mailRes['archive_id'] = $meta['id'];
                 $logs[]                = "Archived snapshot: {$meta['id']} ({$status})";
@@ -254,17 +359,66 @@ class ReportGeneratorService
         return $mailRes;
     }
 
-    /**
-     * Resend an archived HTML snapshot via email, converting inline base64 images to CID attachments.
-     */
-    public function resendArchivedHtml(string $receiver, string $subject, string $archivedHtml): array
+    protected function collectStructuredSections(array $task): array
     {
+        $s = [];
+        if (! empty($task['include_device_summary']) || ! empty($task['include_kpi_banner']) || ! empty($task['include_reboots_24h'])) {
+            $fleet = $this->infraReportService->getDeviceSummaryByType($task);
+            if (empty($task['include_reboots_24h'])) {
+                $fleet['reboots_24h'] = [];
+            }
+            $s['fleet'] = $fleet;
+        }
+        if (! empty($task['include_port_errors'])) {
+            $s['port_errors'] = $this->infraReportService->getPortErrors($task, (int) ($task['port_errors_limit'] ?? 15));
+        }
+        if (! empty($task['include_port_saturation'])) {
+            $s['port_saturation'] = $this->infraReportService->getPortSaturation($task, (float) ($task['port_sat_threshold'] ?? 70), (int) ($task['port_sat_limit'] ?? 15));
+        }
+        if (! empty($task['include_routing'])) {
+            $s['routing'] = $this->infraReportService->getRoutingSummary($task);
+        }
+        if (! empty($task['include_system_health'])) {
+            $s['system_health'] = $this->infraReportService->getSystemHealth($task);
+        }
+        if (! empty($task['include_power_ups'])) {
+            $s['power'] = $this->infraReportService->getPowerSummary($task);
+        }
+        if (! empty($task['include_security_wifi'])) {
+            $s['security_wifi'] = $this->infraReportService->getSecurityAndAppsSummary($task);
+        }
+        return $s;
+    }
+
+    /**
+     * Resend an archived report snapshot via email (attaching archived PDF when available).
+     */
+    public function resendArchivedHtml(
+        string $receiver,
+        string $subject,
+        string $archivedHtml,
+        ?string $pdfBytes = null,
+        ?string $pdfFilename = null
+    ): array {
         if (trim($receiver) === '') {
             return ['success' => false, 'message' => 'No recipient email address provided.'];
         }
 
-        $charts   = [];
-        $cidHtml  = preg_replace_callback(
+        if ($pdfBytes !== null && $pdfBytes !== '') {
+            $fname   = $pdfFilename ?: ('LibreNMS_Archived_Report_' . date('Y-m-d_Hi') . '.pdf');
+            $safeSub = htmlspecialchars($subject, ENT_QUOTES, 'UTF-8');
+            $safeFn  = htmlspecialchars($fname, ENT_QUOTES, 'UTF-8');
+            $body    = '<div style="font-family:Segoe UI,Arial,sans-serif;max-width:640px;margin:0 auto;padding:18px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;">'
+                . '<h3 style="margin:0 0 8px 0;color:#0f172a;">' . $safeSub . '</h3>'
+                . '<p style="font-size:13px;color:#334155;">This archived infrastructure report was resent from the LibreNMS Report Center. Open the attached PDF <strong>' . $safeFn . '</strong> to view the full A4 visual dashboard.</p></div>';
+            $plain   = "{$subject}\n\nArchived PDF report attached: {$fname}";
+            return $this->sendCompatibleMail($receiver, $subject, $body, $plain, [], [
+                ['bytes' => $pdfBytes, 'filename' => $fname, 'mime' => 'application/pdf'],
+            ]);
+        }
+
+        $charts  = [];
+        $cidHtml = preg_replace_callback(
             '/src="data:image\/(png|jpeg|jpg|gif|webp);base64,([A-Za-z0-9+\/=]+)"/i',
             function (array $m) use (&$charts): string {
                 $subtype = strtolower($m[1]) === 'jpg' ? 'jpeg' : strtolower($m[1]);
@@ -273,12 +427,7 @@ class ReportGeneratorService
                     return $m[0];
                 }
                 $cid      = $this->generateCid();
-                $charts[] = [
-                    'title'   => 'Archived Chart',
-                    'cid'     => $cid,
-                    'bytes'   => $bytes,
-                    'subtype' => $subtype,
-                ];
+                $charts[] = ['title' => 'Archived Chart', 'cid' => $cid, 'bytes' => $bytes, 'subtype' => $subtype];
                 return 'src="cid:' . $cid . '"';
             },
             $archivedHtml
@@ -451,7 +600,7 @@ class ReportGeneratorService
             $html .= '</table></div>';
         }
 
-        $html .= "<div style=\"text-align:center;font-size:11px;color:#94a3b8;margin-top:24px;border-top:1px solid #e2e8f0;padding-top:10px;\">Generated by LibreNMS lnms-repport-plugin v5.0 at {$timestamp}</div></div></body></html>";
+        $html .= "<div style=\"text-align:center;font-size:11px;color:#94a3b8;margin-top:24px;border-top:1px solid #e2e8f0;padding-top:10px;\">Generated by LibreNMS lnms-repport-plugin v5.1 at {$timestamp}</div></div></body></html>";
 
         return $html;
     }
@@ -504,7 +653,8 @@ class ReportGeneratorService
         string $subject,
         string $htmlBody,
         string $plainText,
-        array $fetchedCharts
+        array $fetchedCharts,
+        array $attachments = []
     ): array {
         $mail      = new PHPMailer(true);
         $tempFiles = [];
@@ -608,9 +758,21 @@ class ReportGeneratorService
                 $mail->addEmbeddedImage($tempPath, $chart['cid'], '', 'base64', 'image/' . $chart['subtype'], 'inline');
             }
 
+            foreach ($attachments as $att) {
+                if (! empty($att['bytes']) && ! empty($att['filename'])) {
+                    $mail->addStringAttachment(
+                        (string) $att['bytes'],
+                        (string) $att['filename'],
+                        'base64',
+                        (string) ($att['mime'] ?? 'application/pdf')
+                    );
+                }
+            }
+
             $mail->send();
 
-            return ['success' => true, 'message' => "Report successfully delivered via [{$mode}] mode to: {$receiver}"];
+            $attNote = ! empty($attachments) ? ' (PDF attached)' : '';
+            return ['success' => true, 'message' => "Report{$attNote} successfully delivered via [{$mode}] mode to: {$receiver}"];
         } catch (Exception $e) {
             return ['success' => false, 'message' => 'Mail delivery failed: ' . ($mail->ErrorInfo ?: $e->getMessage())];
         } finally {
