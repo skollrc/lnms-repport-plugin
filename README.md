@@ -1,5 +1,7 @@
 # lnms-repport-plugin — Infrastructure & SLA Reporter for LibreNMS
 
+[![Security & Quality Scan](https://github.com/skollrc/lnms-repport-plugin/actions/workflows/security.yml/badge.svg)](https://github.com/skollrc/lnms-repport-plugin/actions/workflows/security.yml)
+
 Modular Infrastructure, SLA, Network, and Health Reporting Center plugin for **LibreNMS** (Plugin System v2) with an embedded HTML archive viewer.
 
 ## Installation (Packagist)
