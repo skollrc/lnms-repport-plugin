@@ -39,6 +39,39 @@ jobs:
       - name: Composer security audit
         run: composer audit --no-interaction || true
 
+      - name: Prepare PHPStan host stubs & dev deps
+        run: |
+          mkdir -p /tmp/phpstan-env
+          composer require --working-dir=/tmp/phpstan-env --no-interaction --no-update \
+            laravel/framework:^11.0 \
+            phpmailer/phpmailer:^6.9 \
+            dragonmantank/cron-expression:^3.3
+          composer update --working-dir=/tmp/phpstan-env --no-interaction --no-dev --prefer-dist
+
+          cat <<'STUBS' > /tmp/phpstan-stubs.php
+          <?php
+          namespace LibreNMS\Interfaces\Plugins {
+              interface PluginManagerInterface {
+                  public function publishHook(string $pluginName, string $hookInterface, string $hookClass): void;
+                  public function pluginEnabled(string $pluginName): bool;
+              }
+          }
+          namespace LibreNMS\Interfaces\Plugins\Hooks {
+              interface MenuEntryHook {}
+              interface SinglePageHook {}
+          }
+          namespace App\Plugins\Hooks {
+              abstract class MenuEntryHook {
+                  public string $view = '';
+                  public function authorize(\Illuminate\Contracts\Auth\Authenticatable $user): bool { return true; }
+              }
+              abstract class PageHook {
+                  public string $view = '';
+                  public function authorize(\Illuminate\Contracts\Auth\Authenticatable $user): bool { return true; }
+              }
+          }
+          STUBS
+
       - name: Run PHPStan (static analysis)
         run: |
           php -d memory_limit=512M -r "
