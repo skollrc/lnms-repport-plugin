@@ -146,7 +146,12 @@ class TaskStore
         }
 
         $fromEmail = trim((string) ($input['from_email'] ?? $existing['from_email']));
-        if ($fromEmail !== '' && ! filter_var($fromEmail, FILTER_VALIDATE_EMAIL)) {
+        if (
+            $mailMode !== 'librenms'
+            && $fromEmail !== ''
+            && ! filter_var($fromEmail, FILTER_VALIDATE_EMAIL)
+            && ! preg_match('/^[a-zA-Z0-9._%+-]+@localhost$/', $fromEmail)
+        ) {
             throw new \InvalidArgumentException('Invalid Sender (From) email address.');
         }
 
