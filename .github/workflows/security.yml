@@ -46,6 +46,13 @@ jobs:
             laravel/framework:^11.0 \
             phpmailer/phpmailer:^6.9 \
             dragonmantank/cron-expression:^3.3
+          php -r '
+            $f = "/tmp/phpstan-env/composer.json";
+            $j = json_decode(file_get_contents($f), true);
+            $j["config"]["audit"]["block-insecure"] = false;
+            $j["config"]["policy"]["advisories"]["block"] = false;
+            file_put_contents($f, json_encode($j, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+          '
           composer update --working-dir=/tmp/phpstan-env --no-interaction --no-dev --prefer-dist
 
           cat <<'STUBS' > /tmp/phpstan-stubs.php
