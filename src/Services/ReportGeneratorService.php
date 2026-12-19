@@ -71,10 +71,11 @@ class ReportGeneratorService
         }
 
         $queryParams = http_build_query([
-            'from'   => $fromTime,
-            'to'     => $toTime,
-            'width'  => $imgWidth,
-            'height' => $imgHeight,
+            'from'       => $fromTime,
+            'to'         => $toTime,
+            'width'      => $imgWidth,
+            'height'     => $imgHeight,
+            'graph_type' => 'png',
         ]);
 
         $fetchedCharts = [];
