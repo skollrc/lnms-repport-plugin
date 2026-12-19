@@ -527,7 +527,7 @@ class ReportController extends Controller
         $pdf = $archives->getSnapshotPdf($archiveId);
         if ($pdf === null) {
             $html = $archives->getSnapshotHtml($archiveId);
-            if ($html !== null && class_exists(\Dompdf\Dompdf::class)) {
+            if ($html !== null && class_exists(\Dompdf\Dompdf::class) && class_exists(\Dompdf\Options::class)) {
                 try {
                     $opt = new \Dompdf\Options();
                     $opt->setIsRemoteEnabled(false);

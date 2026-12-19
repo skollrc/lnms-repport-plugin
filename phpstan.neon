@@ -8,6 +8,9 @@ parameters:
     reportUnmatchedIgnoredErrors: false
     ignoreErrors:
         -
+            message: '#Dompdf\\(Dompdf|Options)#'
+            reportUnmatched: false
+        -
             identifier: booleanOr.rightAlwaysFalse
             path: src/Services/ArchiveService.php
         -

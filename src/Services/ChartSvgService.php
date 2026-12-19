@@ -15,11 +15,11 @@ class ChartSvgService
         $valid = [];
         $total = 0.0;
         foreach ($slices as $s) {
-            $v = (float) ($s['value'] ?? 0);
+            $v = (float) $s['value'];
             if ($v > 0) {
                 $valid[] = [
                     'value' => $v,
-                    'color' => preg_match('/^#[0-9a-fA-F]{3,6}$/', (string) ($s['color'] ?? '')) ? (string) $s['color'] : '#0284c7',
+                    'color' => preg_match('/^#[0-9a-fA-F]{3,6}$/', $s['color']) ? $s['color'] : '#0284c7',
                 ];
                 $total += $v;
             }
@@ -66,7 +66,7 @@ class ChartSvgService
     {
         $total = 0.0;
         foreach ($slices as $s) {
-            $total += max(0.0, (float) ($s['value'] ?? 0));
+            $total += max(0.0, (float) $s['value']);
         }
 
         $uri  = $this->donutDataUri($slices, 106, '#ffffff');
@@ -83,18 +83,18 @@ class ChartSvgService
         $html .= '<table width="100%" cellpadding="2" cellspacing="0" style="border-collapse:collapse;font-size:10px;">';
 
         foreach ($slices as $s) {
-            $val = max(0.0, (float) ($s['value'] ?? 0));
+            $val = max(0.0, (float) $s['value']);
             if ($val <= 0 && count($slices) > 3) {
                 continue;
             }
-            $pct     = $total > 0 ? round(($val / $total) * 100) : 0;
-            $color   = (string) ($s['color'] ?? '#0284c7');
-            $disp    = isset($s['display']) ? (string) $s['display'] : (string) $val;
-            $html   .= '<tr>';
-            $html   .= '<td width="11" valign="middle"><span style="display:inline-block;width:8px;height:8px;background:' . $this->e($color) . ';border-radius:2px;"></span></td>';
-            $html   .= '<td style="color:#334155;">' . $this->e((string) ($s['label'] ?? '')) . '</td>';
-            $html   .= '<td style="text-align:right;font-weight:bold;color:#0f172a;white-space:nowrap;">' . $this->e($disp) . ' <span style="color:#64748b;font-weight:normal;">(' . $pct . '%)</span></td>';
-            $html   .= '</tr>';
+            $pct   = $total > 0 ? round(($val / $total) * 100) : 0;
+            $color = $s['color'] !== '' ? $s['color'] : '#0284c7';
+            $disp  = $s['display'] ?? (string) $val;
+            $html .= '<tr>';
+            $html .= '<td width="11" valign="middle"><span style="display:inline-block;width:8px;height:8px;background:' . $this->e($color) . ';border-radius:2px;"></span></td>';
+            $html .= '<td style="color:#334155;">' . $this->e($s['label']) . '</td>';
+            $html .= '<td style="text-align:right;font-weight:bold;color:#0f172a;white-space:nowrap;">' . $this->e($disp) . ' <span style="color:#64748b;font-weight:normal;">(' . $pct . '%)</span></td>';
+            $html .= '</tr>';
         }
 
         $html .= '</table></td></tr></table></div>';
@@ -112,7 +112,7 @@ class ChartSvgService
         $max = $fixedMax !== null && $fixedMax > 0 ? $fixedMax : 0.0;
         if ($max <= 0) {
             foreach ($bars as $b) {
-                $v = (float) ($b['value'] ?? 0);
+                $v = (float) $b['value'];
                 if ($v > $max) {
                     $max = $v;
                 }
@@ -133,15 +133,15 @@ class ChartSvgService
 
         $html .= '<table width="100%" cellpadding="2" cellspacing="0" style="border-collapse:collapse;font-size:10px;">';
         foreach ($bars as $b) {
-            $val   = max(0.0, (float) ($b['value'] ?? 0));
+            $val   = max(0.0, (float) $b['value']);
             $pct   = max(2, min(100, (int) round(($val / $max) * 100)));
-            $color = (string) ($b['color'] ?? '#0284c7');
+            $color = $b['color'] ?? '#0284c7';
             $html .= '<tr>';
-            $html .= '<td width="38%" style="color:#1e293b;white-space:nowrap;overflow:hidden;">' . $this->e((string) ($b['label'] ?? '')) . '</td>';
+            $html .= '<td width="38%" style="color:#1e293b;white-space:nowrap;overflow:hidden;">' . $this->e($b['label']) . '</td>';
             $html .= '<td width="44%" valign="middle" style="padding:0 6px;">';
             $html .= '<div style="width:100%;background:#e2e8f0;height:7px;border-radius:3px;overflow:hidden;">';
             $html .= '<div style="width:' . $pct . '%;background:' . $this->e($color) . ';height:7px;"></div></div></td>';
-            $html .= '<td width="18%" style="text-align:right;font-weight:bold;color:#0f172a;white-space:nowrap;">' . $this->e((string) ($b['display'] ?? '')) . '</td>';
+            $html .= '<td width="18%" style="text-align:right;font-weight:bold;color:#0f172a;white-space:nowrap;">' . $this->e($b['display']) . '</td>';
             $html .= '</tr>';
         }
         $html .= '</table></div>';

@@ -289,14 +289,25 @@ class CriticalAssetService
             default    => ['device_processor', 'device_mempool', 'device_storage', 'device_bits', 'device_ucd_load'],
         };
 
-        $ordered = array_values(array_filter($pref, static fn ($k) => isset($avail[$k])));
-        if ($os === 'panos' && ! in_array('device_panos_sessions', $ordered, true)) array_unshift($ordered, 'device_panos_sessions');
-        elseif (in_array($os, ['fortigate', 'fortios'], true) && ! in_array('device_fortigate_sessions', $ordered, true)) array_unshift($ordered, 'device_fortigate_sessions');
-
-        foreach (['device_bits', 'device_processor', 'device_mempool', 'device_storage'] as $fb) {
-            if (isset($avail[$fb]) && ! in_array($fb, $ordered, true)) $ordered[] = $fb;
+        $ordered = [];
+        foreach ($pref as $k) {
+            if (isset($avail[$k])) {
+                $ordered[] = $k;
+            }
         }
-        return ! empty($ordered) ? array_values(array_unique($ordered)) : ['device_bits', 'device_processor'];
+        if ($os === 'panos') {
+            array_unshift($ordered, 'device_panos_sessions');
+        } elseif (in_array($os, ['fortigate', 'fortios'], true)) {
+            array_unshift($ordered, 'device_fortigate_sessions');
+        }
+        foreach (['device_bits', 'device_processor', 'device_mempool', 'device_storage'] as $fb) {
+            if (isset($avail[$fb])) {
+                $ordered[] = $fb;
+            }
+        }
+        $unique = array_values(array_unique($ordered));
+
+        return $unique !== [] ? $unique : ['device_bits', 'device_processor'];
     }
 
     private function indexSlaDevices(?array $slaData): array

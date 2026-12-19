@@ -16,7 +16,7 @@ class PdfReportService
 
     public function renderPdfBytes(array $payload): string
     {
-        if (! class_exists(Dompdf::class)) {
+        if (! class_exists(Dompdf::class) || ! class_exists(Options::class)) {
             throw new \RuntimeException('Dompdf library is not installed. Run lnms plugin:add skollrc/lnms-repport-plugin.');
         }
 
@@ -117,7 +117,7 @@ class PdfReportService
         $pErr  = (int) ($kpis['port_errors_count'] ?? 0);
         $bgpD  = (int) ($kpis['bgp_down'] ?? 0);
         $ospf0 = (int) ($kpis['ospf_zero_nbr'] ?? 0);
-        $slaG  = isset($kpis['sla_global']) && $kpis['sla_global'] !== null ? number_format((float) $kpis['sla_global'], 3) . '%' : 'N/A';
+        $slaG  = ($kpis['sla_global'] ?? null) !== null ? number_format((float) $kpis['sla_global'], 3) . '%' : 'N/A';
         $watts = array_sum(array_map(static fn ($pw) => (float) ($pw['watts'] ?? 0), $power['topPower'] ?? []));
         $kwTxt = $watts > 0 ? number_format($watts / 1000, 1) . ' kW' : 'N/A';
 
