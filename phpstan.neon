@@ -4,9 +4,10 @@ parameters:
         - src
     reportUnmatchedIgnoredErrors: false
     ignoreErrors:
-        - '#Class Illuminate\\Console\\Command not found#'
-        - '#Class Cron\\CronExpression not found#'
+        - '#Class (Illuminate\\Console\\Command|Cron\\CronExpression|App\\Plugins\\Hooks\\(MenuEntryHook|PageHook)|Illuminate\\Contracts\\Auth\\Authenticatable) not found#'
         - '#Call to static method isValidExpression\(\) on an unknown class Cron\\CronExpression#'
         - '#Call to method isDue\(\) on an unknown class Cron\\CronExpression#'
         - '#Call to an undefined method Skollrc\\LnmsRepportPlugin\\Console\\RunScheduledCommand::(info|line|option)\(\)#'
         - '#Access to undefined constant Skollrc\\LnmsRepportPlugin\\Console\\RunScheduledCommand::SUCCESS#'
+        - '#Parameter \$user of method Skollrc\\LnmsRepportPlugin\\Hooks\\(MenuEntry|PluginPageHook)::authorize\(\) has invalid type Illuminate\\Contracts\\Auth\\Authenticatable#'
+        - '#Call to method (can|hasGlobalAdmin|isAdmin)\(\) on an unknown class Illuminate\\Contracts\\Auth\\Authenticatable#'
