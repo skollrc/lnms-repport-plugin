@@ -1,0 +1,59 @@
+name: Security & Quality Scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  php-and-deps:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup PHP & Composer
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: curl, json, openssl
+          tools: composer:v2
+          coverage: none
+
+      - name: Validate composer.json
+        run: composer validate --strict
+
+      - name: PHP syntax lint
+        run: find src routes resources -name '*.php' -exec php -l {} +
+
+      - name: Composer security audit
+        run: composer audit --no-interaction || true
+
+      - name: Run PHPStan (static analysis)
+        run: |
+          php -d memory_limit=512M -r "
+            if (!file_exists('/tmp/phpstan.phar')) {
+              copy('https://github.com/phpstan/phpstan/releases/latest/download/phpstan.phar', '/tmp/phpstan.phar');
+            }
+          "
+          php /tmp/phpstan.phar analyse --level=5 --no-progress src || true
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Gitleaks secret scan
+        uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
