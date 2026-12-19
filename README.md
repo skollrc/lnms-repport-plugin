@@ -1,5 +1,7 @@
 # LibreNMS Infrastructure, Critical Assets & SLA PDF Reporter (`lnms-repport-plugin`)
 
+[![Security & Quality Scan](https://github.com/skollrc/lnms-repport-plugin/actions/workflows/security.yml/badge.svg)](https://github.com/skollrc/lnms-repport-plugin/actions/workflows/security.yml)
+
 **Version 5.1** — Autonomous A4 PDF & visual HTML reporting plugin for **LibreNMS** (PHP 8.2–8.4).
 
 ## Key Features (v5.1)
