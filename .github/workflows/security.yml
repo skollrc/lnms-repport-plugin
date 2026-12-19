@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup PHP & Composer
         uses: shivammathur/setup-php@v2
@@ -46,13 +46,13 @@ jobs:
               copy('https://github.com/phpstan/phpstan/releases/latest/download/phpstan.phar', '/tmp/phpstan.phar');
             }
           "
-          php /tmp/phpstan.phar analyse --level=5 --no-progress src || true
+          php /tmp/phpstan.phar analyse -c phpstan.neon --no-progress
 
   secrets:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout full history
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 

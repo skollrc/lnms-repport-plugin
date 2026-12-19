@@ -1,0 +1,12 @@
+parameters:
+    level: 5
+    paths:
+        - src
+    reportUnmatchedIgnoredErrors: false
+    ignoreErrors:
+        - '#Class Illuminate\\Console\\Command not found#'
+        - '#Class Cron\\CronExpression not found#'
+        - '#Call to static method isValidExpression\(\) on an unknown class Cron\\CronExpression#'
+        - '#Call to method isDue\(\) on an unknown class Cron\\CronExpression#'
+        - '#Call to an undefined method Skollrc\\LnmsRepportPlugin\\Console\\RunScheduledCommand::(info|line|option)\(\)#'
+        - '#Access to undefined constant Skollrc\\LnmsRepportPlugin\\Console\\RunScheduledCommand::SUCCESS#'
