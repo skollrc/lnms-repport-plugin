@@ -1,6 +1,6 @@
 <?php
 
-namespace App\Plugins\TrafficReporter\Services;
+namespace Skollrc\LnmsRepportPlugin\Services;
 
 use Cron\CronExpression;
 
@@ -13,7 +13,7 @@ class TaskStore
 
     public function __construct(?string $baseDir = null)
     {
-        $this->baseDir    = $baseDir ?: storage_path('app/traffic-reporter');
+        $this->baseDir    = $baseDir ?: storage_path('app/lnms-repport-plugin');
         $this->tasksDir   = $this->baseDir . '/tasks';
         $this->globalFile = $this->baseDir . '/config.json';
         $this->logFile    = $this->baseDir . '/run.log';

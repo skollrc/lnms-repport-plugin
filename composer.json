@@ -1,0 +1,40 @@
+{
+    "name": "skollrc/lnms-repport-plugin",
+    "type": "library",
+    "description": "Modular infrastructure, SLA, network and traffic reporting plugin for LibreNMS",
+    "keywords": [
+        "librenms",
+        "plugin",
+        "reporting",
+        "sla",
+        "traffic"
+    ],
+    "homepage": "https://github.com/skollrc/lnms-repport-plugin",
+    "license": "GPL-2.0-or-later",
+    "authors": [
+        {
+            "name": "Robin Casset",
+            "role": "Developer"
+        }
+    ],
+    "require": {
+        "php": ">=8.2",
+        "ext-curl": "*",
+        "ext-json": "*",
+        "ext-openssl": "*",
+        "librenms/plugin-interfaces": "^1.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Skollrc\\LnmsRepportPlugin\\": "src/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Skollrc\\LnmsRepportPlugin\\LnmsRepportPluginServiceProvider"
+            ]
+        }
+    },
+    "minimum-stability": "stable"
+}

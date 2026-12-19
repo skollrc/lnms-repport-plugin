@@ -1,6 +1,6 @@
 <?php
 
-namespace App\Plugins\TrafficReporter\Services;
+namespace Skollrc\LnmsRepportPlugin\Services;
 
 class ArchiveService
 {
@@ -17,7 +17,7 @@ class ArchiveService
 
     public function __construct(?string $baseDir = null)
     {
-        $base = $baseDir ?: storage_path('app/traffic-reporter');
+        $base = $baseDir ?: storage_path('app/lnms-repport-plugin');
         $this->archiveDir = rtrim($base, '/') . '/archives';
         if (! is_dir($this->archiveDir)) {
             @mkdir($this->archiveDir, 0775, true);
