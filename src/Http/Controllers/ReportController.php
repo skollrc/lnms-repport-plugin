@@ -7,10 +7,11 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Routing\Controller;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Schema;
-use Illuminate\View\View;
+use Illuminate\Contracts\View\View;
 use Skollrc\LnmsRepportPlugin\Services\ArchiveService;
 use Skollrc\LnmsRepportPlugin\Services\AvailabilityService;
 use Skollrc\LnmsRepportPlugin\Services\InfraReportService;
@@ -21,7 +22,7 @@ class ReportController extends Controller
 {
     private function ensureAdmin(): void
     {
-        $user = auth()->user();
+        $user = Auth::user();
         if (! $user) {
             abort(403);
         }
@@ -57,7 +58,7 @@ class ReportController extends Controller
             return $this->searchDevices((string) $request->query('q', ''));
         }
         if ($action === 'device_graphs') {
-            return $this->deviceGraphs((int) $request->query('device_id', 0));
+            return $this->deviceGraphs((int) $request->query('device_id', '0'));
         }
         if ($action === 'preview') {
             return $this->preview((string) $request->query('task_id', ''), $store, $availability, $archives);
@@ -90,7 +91,7 @@ class ReportController extends Controller
             'type'               => trim((string) $request->query('sla_type', '')),
             'os'                 => trim((string) $request->query('sla_os', '')),
             'exclude_regex'      => trim((string) $request->query('sla_exclude_regex', '')),
-            'exclude_stale_days' => max(0, (int) $request->query('sla_exclude_stale_days', 0)),
+            'exclude_stale_days' => max(0, (int) $request->query('sla_exclude_stale_days', '0')),
         ];
         $slaSummary = $activeTab === 'sla' ? $availability->getSummary($slaFilters) : null;
 
@@ -561,7 +562,7 @@ class ReportController extends Controller
     private function buildPresetCron(string $preset, string $time, string $day): string
     {
         $parts = explode(':', trim($time));
-        $hour  = max(0, min(23, (int) ($parts[0] ?? 8)));
+        $hour  = max(0, min(23, (int) ($parts[0] !== '' ? $parts[0] : 8)));
         $min   = max(0, min(59, (int) ($parts[1] ?? 0)));
         $dayN  = (int) $day;
 

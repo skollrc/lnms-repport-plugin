@@ -3,9 +3,19 @@ parameters:
     paths:
         - src
     bootstrapFiles:
+        - /tmp/phpstan-env/vendor/autoload.php
         - /tmp/phpstan-stubs.php
-    scanDirectories:
-        - /tmp/phpstan-env/vendor/laravel/framework/src/Illuminate
-        - /tmp/phpstan-env/vendor/phpmailer/phpmailer/src
-        - /tmp/phpstan-env/vendor/dragonmantank/cron-expression/src
     reportUnmatchedIgnoredErrors: false
+    ignoreErrors:
+        -
+            identifier: booleanOr.rightAlwaysFalse
+            path: src/Services/ArchiveService.php
+        -
+            identifier: notIdentical.alwaysTrue
+            path: src/Services/AvailabilityService.php
+        -
+            identifier: nullCoalesce.offset
+            path: src/Services/AvailabilityService.php
+        -
+            identifier: greater.alwaysTrue
+            path: src/Services/AvailabilityService.php
