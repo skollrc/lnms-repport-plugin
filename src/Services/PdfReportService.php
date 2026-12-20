@@ -379,7 +379,9 @@ class PdfReportService
             $pCol  = (string) ($a['profile_color'] ?? '#0284c7');
             $hw    = trim($a['os'] . ($a['hardware'] !== '' ? ' — ' . $a['hardware'] : ''));
 
-            $h .= '<div class="ca-card avoid-break" style="border-left:4px solid ' . $this->e($pCol) . ';">';
+            $charts = array_slice($a['charts'] ?? [], 0, 4);
+            $cardCls = count($charts) <= 2 ? 'ca-card avoid-break' : 'ca-card';
+            $h .= '<div class="' . $cardCls . '" style="border-left:4px solid ' . $this->e($pCol) . ';">';
             $h .= '<table class="ca-hdr" cellpadding="0" cellspacing="0"><tr><td style="padding:6px 10px;">'
                 . '<span class="badge" style="background:' . ($up ? '#16a34a' : '#dc2626') . ';">' . ($up ? 'UP' : 'DOWN') . '</span> '
                 . '<span class="badge" style="background:' . $this->e($pCol) . ';">' . $this->e((string) $a['profile_badge']) . '</span> '
@@ -398,16 +400,16 @@ class PdfReportService
             if (! empty($a['alerts'])) {
                 $h .= '<div class="ca-alr"><strong>Active Alerts:</strong> ' . implode(' &bull; ', array_map(fn ($al) => $this->e((string) $al), $a['alerts'])) . '</div>';
             }
-            $charts = array_slice($a['charts'] ?? [], 0, 4);
             if (! empty($charts)) {
-                $h .= '<table width="100%" cellpadding="6" cellspacing="0"><tr>';
-                foreach ($charts as $idx => $ch) {
-                    if ($idx > 0 && $idx % 2 === 0) $h .= '</tr><tr>';
+                $h .= '<div style="padding:6px 10px 4px 10px;">';
+                foreach ($charts as $ch) {
                     $src = 'data:image/' . $ch['subtype'] . ';base64,' . base64_encode($ch['bytes']);
-                    $h  .= '<td width="' . (count($charts) === 1 ? '100%' : '50%') . '" valign="top" style="text-align:center;"><div style="font-size:8.5px;font-weight:bold;color:#334155;margin-bottom:3px;">' . $this->e((string) $ch['title']) . '</div><img src="' . $src . '" style="width:100%;max-height:145px;border:1px solid #e2e8f0;border-radius:4px;" /></td>';
+                    $h  .= '<div class="avoid-break" style="margin-bottom:6px;">'
+                        . '<div style="font-size:8.8px;font-weight:bold;color:#1e293b;margin-bottom:3px;">' . $this->e((string) $ch['title']) . '</div>'
+                        . '<img src="' . $src . '" style="width:100%;height:auto;display:block;border:1px solid #e2e8f0;border-radius:4px;" />'
+                        . '</div>';
                 }
-                if (count($charts) > 1 && count($charts) % 2 === 1) $h .= '<td width="50%"></td>';
-                $h .= '</tr></table>';
+                $h .= '</div>';
             }
             $h .= '</div>';
         }
@@ -517,7 +519,7 @@ class PdfReportService
         foreach ($charts as $i => $ch) {
             if ($i > 0 && $i % $cols === 0) $h .= '</tr><tr>';
             $src = 'data:image/' . $ch['subtype'] . ';base64,' . base64_encode($ch['bytes']);
-            $h  .= '<td width="' . ($cols === 2 ? '50%' : '100%') . '" valign="top" class="avoid-break" style="text-align:center;"><div style="border:1px solid #cbd5e1;border-radius:5px;padding:6px;background:#fff;"><div style="font-size:9.5px;font-weight:bold;color:#1e293b;margin-bottom:4px;">' . $this->e((string) $ch['title']) . '</div><img src="' . $src . '" style="width:100%;max-height:190px;" /></div></td>';
+            $h  .= '<td width="' . ($cols === 2 ? '50%' : '100%') . '" valign="top" class="avoid-break" style="text-align:center;"><div style="border:1px solid #cbd5e1;border-radius:5px;padding:6px;background:#fff;"><div style="font-size:9.5px;font-weight:bold;color:#1e293b;margin-bottom:4px;">' . $this->e((string) $ch['title']) . '</div><img src="' . $src . '" style="width:100%;height:auto;display:block;" /></div></td>';
         }
         if ($cols === 2 && count($charts) % 2 === 1) $h .= '<td width="50%"></td>';
         return $h . '</tr></table>';

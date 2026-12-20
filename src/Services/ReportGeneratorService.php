@@ -198,13 +198,6 @@ class ReportGeneratorService
         // 4. Critical Assets Auto-Profiling & Key RRD Graphs
         $criticalAssets = $this->criticalAssetService->collectAssets($task, $slaData);
         if (! empty($criticalAssets) && $apiToken !== '') {
-            $caQuery = http_build_query([
-                'from'       => $fromTime,
-                'to'         => $toTime,
-                'width'      => 760,
-                'height'     => 220,
-                'graph_type' => 'png',
-            ]);
             foreach ($criticalAssets as &$ca) {
                 $maxG     = max(1, min(4, (int) ($ca['max_graphs'] ?? 2)));
                 $did      = (int) ($ca['device_id'] ?? 0);
@@ -214,24 +207,30 @@ class ReportGeneratorService
                     if (count($caCharts) >= $maxG) {
                         break;
                     }
-                    $gName  = $this->normalizeDeviceGraphName((string) $cand);
-                    $target = $did > 0 ? (string) $did : rawurlencode($host);
+                    $gName = $this->normalizeDeviceGraphName((string) $cand);
                     try {
-                        $bytes = $this->httpGetRaw("{$librenmsUrl}/api/v0/devices/{$target}/{$gName}?{$caQuery}", $apiToken, $verifyTls);
-                        $sub   = $bytes ? $this->detectRasterSubtype($bytes) : null;
-                        if (! $sub && $host !== '' && $did > 0) {
-                            $bytes = $this->httpGetRaw("{$librenmsUrl}/api/v0/devices/" . rawurlencode($host) . "/{$gName}?{$caQuery}", $apiToken, $verifyTls);
-                            $sub   = $bytes ? $this->detectRasterSubtype($bytes) : null;
-                        }
-                        if ($bytes && $sub) {
+                        $fetched = $this->fetchSmartDeviceGraph(
+                            $librenmsUrl,
+                            $did,
+                            $host,
+                            $gName,
+                            $fromTime,
+                            $toTime,
+                            520,
+                            140,
+                            $apiToken,
+                            $verifyTls,
+                            310
+                        );
+                        if ($fetched !== null) {
                             $caCharts[] = [
                                 'graph'   => $gName,
                                 'title'   => CriticalAssetService::humanGraphLabel($gName),
                                 'cid'     => $this->generateCid(),
-                                'bytes'   => $bytes,
-                                'subtype' => $sub,
+                                'bytes'   => $fetched['bytes'],
+                                'subtype' => $fetched['subtype'],
                             ];
-                            $logs[] = "CriticalAsset {$ca['short_host']} ({$gName}): fetched [{$sub}]";
+                            $logs[] = "CriticalAsset {$ca['short_host']} ({$gName}): fetched [{$fetched['subtype']}, {$fetched['dim']}]";
                         }
                     } catch (Exception $e) {
                         $logs[] = "CriticalAsset {$ca['short_host']} ({$gName}): {$e->getMessage()}";
@@ -780,6 +779,183 @@ class ReportGeneratorService
                 @unlink($tmp);
             }
         }
+    }
+
+    protected function shouldHideRrdLegend(string $graphName): bool
+    {
+        foreach ([
+            'device_bits',
+            'device_storage',
+            'device_temperature',
+            'device_dbm',
+            'device_state',
+            'device_fanspeed',
+            'device_voltage',
+            'device_current',
+            'device_airflow',
+        ] as $multi) {
+            if ($graphName === $multi || str_starts_with($graphName, $multi . '_')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @return array{bytes: string, subtype: string, dim: string}|null
+     */
+    protected function fetchSmartDeviceGraph(
+        string $librenmsUrl,
+        int $deviceId,
+        string $hostname,
+        string $graphName,
+        string $fromTime,
+        string $toTime,
+        int $width,
+        int $height,
+        string $apiToken,
+        bool $verifyTls,
+        int $maxHeightPx = 310
+    ): ?array {
+        $hideLegend = $this->shouldHideRrdLegend($graphName);
+        $params     = [
+            'from'       => $fromTime,
+            'to'         => $toTime,
+            'width'      => $width,
+            'height'     => $height,
+            'graph_type' => 'png',
+        ];
+        if ($hideLegend) {
+            $params['legend'] = 'no';
+        }
+
+        $pair = $this->requestDeviceGraphPair($librenmsUrl, $deviceId, $hostname, $graphName, $params, $apiToken, $verifyTls);
+        if ($pair === null) {
+            return null;
+        }
+        $bytes = $pair['bytes'];
+        $sub   = $pair['subtype'];
+        $info  = @getimagesizefromstring($bytes);
+
+        if (! $hideLegend && $info !== false && $info[1] > $maxHeightPx) {
+            $params['legend'] = 'no';
+            $retry = $this->requestDeviceGraphPair($librenmsUrl, $deviceId, $hostname, $graphName, $params, $apiToken, $verifyTls);
+            if ($retry !== null) {
+                $bytes      = $retry['bytes'];
+                $sub        = $retry['subtype'];
+                $info       = @getimagesizefromstring($bytes);
+                $hideLegend = true;
+            }
+        }
+
+        if ($hideLegend && $sub === 'png' && $info !== false && $info[1] > $maxHeightPx) {
+            $bytes = $this->cropTallRrdPng($bytes, $height);
+            $info  = @getimagesizefromstring($bytes);
+        }
+
+        return [
+            'bytes'   => $bytes,
+            'subtype' => $sub,
+            'dim'     => $info !== false ? ($info[0] . 'x' . $info[1]) : 'n/a',
+        ];
+    }
+
+    /**
+     * @param array<string, int|string> $params
+     * @return array{bytes: string, subtype: string}|null
+     */
+    protected function requestDeviceGraphPair(
+        string $librenmsUrl,
+        int $deviceId,
+        string $hostname,
+        string $graphName,
+        array $params,
+        string $apiToken,
+        bool $verifyTls
+    ): ?array {
+        $qs     = http_build_query($params);
+        $target = $deviceId > 0 ? (string) $deviceId : rawurlencode($hostname);
+        $bytes  = $this->httpGetRaw("{$librenmsUrl}/api/v0/devices/{$target}/{$graphName}?{$qs}", $apiToken, $verifyTls);
+        $sub    = $bytes !== null ? $this->detectRasterSubtype($bytes) : null;
+
+        if ($sub === null && $hostname !== '' && $deviceId > 0) {
+            $bytes = $this->httpGetRaw("{$librenmsUrl}/api/v0/devices/" . rawurlencode($hostname) . "/{$graphName}?{$qs}", $apiToken, $verifyTls);
+            $sub   = $bytes !== null ? $this->detectRasterSubtype($bytes) : null;
+        }
+
+        if ($bytes !== null && $sub !== null) {
+            return ['bytes' => $bytes, 'subtype' => $sub];
+        }
+
+        return null;
+    }
+
+    protected function cropTallRrdPng(string $bytes, int $canvasHeight): string
+    {
+        if (! extension_loaded('gd')) {
+            return $bytes;
+        }
+        $src = @imagecreatefromstring($bytes);
+        if ($src === false) {
+            return $bytes;
+        }
+        $w      = imagesx($src);
+        $h      = imagesy($src);
+        $target = $canvasHeight + 34;
+        if ($w <= 24 || $h <= $target + 20) {
+            unset($src);
+            return $bytes;
+        }
+
+        $scanStart = max(1, $canvasHeight + 20);
+        $scanEnd   = min($h - 1, $canvasHeight + 52);
+        $sawLabels = false;
+        $cutY      = $target;
+        for ($y = $scanStart; $y <= $scanEnd; $y++) {
+            $rowWhite = true;
+            for ($x = 8; $x < $w - 16; $x += 4) {
+                $rgb = imagecolorat($src, $x, $y);
+                if ($rgb === false) {
+                    continue;
+                }
+                if ((($rgb >> 16) & 0xFF) < 245 || (($rgb >> 8) & 0xFF) < 245 || ($rgb & 0xFF) < 245) {
+                    $rowWhite = false;
+                    break;
+                }
+            }
+            if (! $rowWhite) {
+                $sawLabels = true;
+            } elseif ($sawLabels) {
+                $cutY = min($h, $y + 4);
+                break;
+            }
+        }
+
+        $cropW = max(1, $w);
+        $cropH = max(1, $cutY);
+        $dst   = @imagecreatetruecolor($cropW, $cropH);
+        if ($dst === false) {
+            unset($src);
+            return $bytes;
+        }
+        $white = imagecolorallocate($dst, 255, 255, 255);
+        if ($white !== false) {
+            imagefill($dst, 0, 0, $white);
+        }
+        $border = imagecolorallocate($dst, 226, 232, 240);
+        imagecopy($dst, $src, 0, 0, 0, 0, $cropW, $cropH);
+        if ($border !== false) {
+            imageline($dst, 0, $cropH - 1, $cropW - 1, $cropH - 1, $border);
+        }
+        unset($src);
+
+        ob_start();
+        imagepng($dst);
+        $cropped = ob_get_clean();
+        unset($dst);
+
+        return (is_string($cropped) && $cropped !== '') ? $cropped : $bytes;
     }
 
     protected function normalizeDeviceGraphName(string $graph): string

@@ -513,7 +513,8 @@ class CriticalAssetService
             if (Schema::hasColumn('sensors', 'sensor_alert')) $nq->where('sensor_alert', 1);
             foreach ($nq->get() as $r) {
                 $cur = (float) ($r->sensor_current ?? 0);
-                if ($r->sensor_class === 'dbm' && $cur < -25.0 && $cur > -60.0) $alerts[] = "Optical: {$r->sensor_descr} (" . round($cur, 2) . ' dBm)';
+                $lowLim = isset($r->sensor_limit_low) ? (float) $r->sensor_limit_low : -25.0;
+                if ($r->sensor_class === 'dbm' && $cur < $lowLim && $cur > -39.5) $alerts[] = "Optical: {$r->sensor_descr} (" . round($cur, 2) . ' dBm)';
                 elseif ($r->sensor_class === 'temperature' && (float) ($r->sensor_limit ?? 0) > 0 && $cur >= (float) $r->sensor_limit) $alerts[] = "Thermal: {$r->sensor_descr} (" . round($cur, 1) . '°C)';
             }
         } catch (\Throwable) {

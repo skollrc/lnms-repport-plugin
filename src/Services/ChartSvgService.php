@@ -69,13 +69,13 @@ class ChartSvgService
             $total += max(0.0, (float) $s['value']);
         }
 
-        $uri  = $this->donutDataUri($slices, 106, '#ffffff');
+        $uri  = $this->donutDataUri($slices, 92, '#ffffff');
         $html = '<div style="border:1px solid #cbd5e1;border-radius:6px;background:#ffffff;padding:9px 11px;">';
         $html .= '<div style="font-size:11px;font-weight:bold;color:#0f172a;text-transform:uppercase;letter-spacing:0.4px;margin-bottom:6px;border-bottom:1px solid #f1f5f9;padding-bottom:4px;">'
             . $this->e($title) . '</div>';
         $html .= '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;"><tr>';
-        $html .= '<td width="114" valign="middle" style="text-align:center;padding-right:8px;">';
-        $html .= '<img src="' . $uri . '" width="104" height="104" style="display:block;margin:0 auto;" />';
+        $html .= '<td width="98" valign="middle" style="text-align:center;padding-right:8px;">';
+        $html .= '<img src="' . $uri . '" width="90" height="90" style="display:block;margin:0 auto;" />';
         $html .= '</td>';
         $html .= '<td valign="middle">';
         $html .= '<div style="margin-bottom:6px;"><span style="font-size:16px;font-weight:bold;color:#0f172a;">' . $this->e($headlineValue) . '</span> ';
