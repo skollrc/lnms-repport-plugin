@@ -54,6 +54,20 @@ sudo -H -u librenms /opt/librenms/lnms lnms-repport-plugin:run --task=daily --fo
 
 Full documentation is available in the [GitHub Wiki](https://github.com/skollrc/lnms-repport-plugin/wiki).
 
+## Screenshots
+
+### Web Interface — Task Editor & Report Center
+
+| Task Editor & Critical Assets Focus (VIP Devices) | Report Center (Dual HTML + A4 PDF Archives) |
+| :---: | :---: |
+| ![Task Editor & Critical Assets Focus](docs/screenshots/01-web-task-editor-critical-assets.jpg) | ![Report Center & Cockpit Preview](docs/screenshots/02-web-report-center-preview.jpg) |
+
+### Generated A4 PDF Report — Executive Cockpit & Critical Assets
+
+| Page 1 — Executive Cockpit, SVG Donuts & Power Bars | Page 2 — Auto-Profiled Critical Assets & RRD Graphs |
+| :---: | :---: |
+| ![A4 PDF Page 1 Executive Cockpit](docs/screenshots/03-pdf-page1-executive-cockpit.jpg) | ![A4 PDF Page 2 Critical Assets Focus](docs/screenshots/04-pdf-page2-critical-assets-focus.jpg) |
+
 ## License
 
 GPL-2.0-or-later — Developed by Robin Casset.
