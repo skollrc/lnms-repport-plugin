@@ -7,6 +7,8 @@ use Illuminate\Support\Facades\Schema;
 
 class InfraReportService
 {
+    public const MAX_VALID_PORT_UTIL_PCT = 120.0;
+
     /**
      * Extract compact KPIs stored alongside each archived HTML snapshot.
      */
@@ -29,6 +31,7 @@ class InfraReportService
             'devices_warn'      => (int) ($totals['warn'] ?? 0),
             'devices_down'      => (int) ($totals['down'] ?? 0),
             'devices_stale'     => (int) ($totals['stale_down'] ?? 0),
+            'port_sat_count'    => (int) ($portSat['total'] ?? count($portSat['items'] ?? [])),
             'port_errors_count' => (int) ($ports['total'] ?? 0),
             'bgp_total'         => (int) ($bgp['total'] ?? 0),
             'bgp_established'   => (int) ($bgp['established'] ?? 0),
@@ -259,21 +262,30 @@ class InfraReportService
                 ]);
             }
 
-            $rows = $q->select(
-                    'ports.port_id',
-                    'ports.device_id',
-                    'devices.hostname',
-                    'devices.display',
-                    'ports.ifName',
-                    'ports.ifDescr',
-                    'ports.ifAlias',
-                    'ports.ifSpeed',
-                    'ports.ifInOctets_rate',
-                    'ports.ifOutOctets_rate'
-                )
-                ->get();
+            $cols = [
+                'ports.port_id',
+                'ports.device_id',
+                'devices.hostname',
+                'devices.display',
+                'ports.ifName',
+                'ports.ifDescr',
+                'ports.ifAlias',
+                'ports.ifSpeed',
+                'ports.ifInOctets_rate',
+                'ports.ifOutOctets_rate',
+            ];
+            $hasPortPoll = Schema::hasColumn('ports', 'poll_time');
+            $hasDevPoll  = Schema::hasColumn('devices', 'last_polled');
+            if ($hasPortPoll) {
+                $cols[] = 'ports.poll_time';
+            }
+            if ($hasDevPoll) {
+                $cols[] = 'devices.last_polled';
+            }
+            $rows = $q->select($cols)->get();
 
-            $items = [];
+            $items        = [];
+            $latestPollTs = 0;
             foreach ($rows as $r) {
                 if ($regexPattern !== null && $this->matchesPattern($regexPattern, (string) $r->hostname)) {
                     continue;
@@ -282,13 +294,23 @@ class InfraReportService
                 if (preg_match('/^(lo\d*|loopback|vl(an)?\d+|bvi|irb|null|tun(nel)?|tap|veth|docker|br-|virbr|sit|gre|svi|unrouted)/i', $portName)) {
                     continue;
                 }
+                $pollTs = 0;
+                if ($hasPortPoll && ! empty($r->poll_time)) {
+                    $pollTs = (int) $r->poll_time;
+                } elseif ($hasDevPoll && ! empty($r->last_polled)) {
+                    $pollTs = (int) strtotime((string) $r->last_polled);
+                }
+                if ($pollTs > $latestPollTs) {
+                    $latestPollTs = $pollTs;
+                }
+
                 $speedBps = (float) $r->ifSpeed;
                 $inPct    = (((float) ($r->ifInOctets_rate ?? 0) * 8.0) / $speedBps) * 100.0;
                 $outPct   = (((float) ($r->ifOutOctets_rate ?? 0) * 8.0) / $speedBps) * 100.0;
                 $maxPct   = max($inPct, $outPct);
 
                 // Ignore bogus SNMP ifSpeed/counter-wrap spikes (>120%)
-                if ($maxPct < $minPct || $maxPct > 120.0) {
+                if ($maxPct < $minPct || $maxPct > self::MAX_VALID_PORT_UTIL_PCT) {
                     continue;
                 }
 
@@ -301,14 +323,19 @@ class InfraReportService
                     'in_pct'      => round($inPct, 1),
                     'out_pct'     => round($outPct, 1),
                     'max_pct'     => round($maxPct, 1),
+                    'polled_ts'   => $pollTs,
                 ];
             }
 
             usort($items, static fn (array $a, array $b): int => $b['max_pct'] <=> $a['max_pct']);
 
-            return ['total' => count($items), 'items' => array_slice($items, 0, $limit)];
+            return [
+                'total'     => count($items),
+                'polled_at' => $latestPollTs > 0 ? date('Y-m-d H:i:s', $latestPollTs) : date('Y-m-d H:i:s'),
+                'items'     => array_slice($items, 0, $limit),
+            ];
         } catch (\Throwable $e) {
-            return ['error' => $e->getMessage(), 'total' => 0, 'items' => []];
+            return ['error' => $e->getMessage(), 'total' => 0, 'polled_at' => null, 'items' => []];
         }
     }
 
@@ -606,9 +633,13 @@ class InfraReportService
     public function getPowerSummary(array $task = []): array
     {
         $regexPattern = $this->compileExcludeRegex((string) ($task['exclude_regex'] ?? ''));
-        $alerts       = [];
-        $topLoad      = [];
-        $topPower     = [];
+        $alerts        = [];
+        $topLoad       = [];
+        $topPower      = [];
+        $upsPower      = [];
+        $pduPower      = [];
+        $upsWattsTotal = 0.0;
+        $pduWattsTotal = 0.0;
 
         try {
             if (Schema::hasTable('sensors')) {
@@ -668,21 +699,87 @@ class InfraReportService
                     if (count($topLoad) >= 10) break;
                 }
 
-                // Top Power Draw (deduplicated per device, max total/phase)
-                $seenPwr = [];
-                foreach ((clone $q)->where('s.sensor_class', 'power')->where('s.sensor_current', '>', 0)->orderByDesc('s.sensor_current')->select('d.device_id', 'd.hostname', 'd.display', 's.sensor_descr', 's.sensor_current')->limit(50)->get() as $r) {
-                    if ($regexPattern && $this->matchesPattern($regexPattern, (string) $r->hostname)) continue;
+                // Active Power Draw separated by electrical tier (UPS upstream vs PDU downstream)
+                $seenPwr  = [];
+                $allPower = [];
+                $pwrCols  = ['d.device_id', 'd.hostname', 'd.display', 'd.os', 'd.hardware', 'd.sysName', 's.sensor_descr', 's.sensor_current'];
+                $pwrRows  = (clone $q)
+                    ->where('s.sensor_class', 'power')
+                    ->where('s.sensor_current', '>', 0)
+                    ->orderByDesc('s.sensor_current')
+                    ->select($pwrCols)
+                    ->get();
+
+                foreach ($pwrRows as $r) {
+                    if ($regexPattern && $this->matchesPattern($regexPattern, (string) $r->hostname)) {
+                        continue;
+                    }
                     $did = (int) $r->device_id;
-                    if (isset($seenPwr[$did])) continue;
+                    if (isset($seenPwr[$did])) {
+                        continue;
+                    }
                     $seenPwr[$did] = true;
-                    $topPower[] = ['device_id' => $did, 'hostname' => (string) ($r->display ?: $r->hostname), 'descr' => (string) $r->sensor_descr, 'watts' => round((float) $r->sensor_current, 0)];
-                    if (count($topPower) >= 10) break;
+                    $tier  = $this->classifyPowerTier($r);
+                    $watts = round((float) $r->sensor_current, 0);
+                    $entry = [
+                        'device_id' => $did,
+                        'hostname'  => (string) ($r->display ?: $r->hostname),
+                        'descr'     => (string) $r->sensor_descr,
+                        'watts'     => $watts,
+                        'tier'      => $tier,
+                    ];
+                    $allPower[] = $entry;
+                    if ($tier === 'pdu') {
+                        $pduWattsTotal += $watts;
+                        $pduPower[]     = $entry;
+                    } else {
+                        $upsWattsTotal += $watts;
+                        $upsPower[]     = $entry;
+                    }
                 }
+                $topPower = array_slice($allPower, 0, 10);
             }
         } catch (\Throwable) {
         }
 
-        return compact('alerts', 'topLoad', 'topPower');
+        $primaryTier  = $upsWattsTotal > 0.0 ? 'ups' : ($pduWattsTotal > 0.0 ? 'pdu' : 'ups');
+        $primaryWatts = $primaryTier === 'ups' ? $upsWattsTotal : $pduWattsTotal;
+
+        return [
+            'alerts'          => $alerts,
+            'topLoad'         => $topLoad,
+            'topPower'        => $topPower,
+            'topUpsPower'     => array_slice($upsPower, 0, 10),
+            'topPduPower'     => array_slice($pduPower, 0, 10),
+            'ups_watts_total' => $upsWattsTotal,
+            'pdu_watts_total' => $pduWattsTotal,
+            'ups_count'       => count($upsPower),
+            'pdu_count'       => count($pduPower),
+            'primary_tier'    => $primaryTier,
+            'primary_watts'   => $primaryWatts,
+        ];
+    }
+
+    private function classifyPowerTier(object $r): string
+    {
+        $host = strtolower(trim((string) ($r->hostname ?? '') . ' ' . (string) ($r->display ?? '') . ' ' . (string) ($r->sysName ?? '')));
+        $os   = strtolower(trim((string) ($r->os ?? '')));
+        $hw   = strtolower(trim((string) ($r->hardware ?? '')));
+
+        if (preg_match('/(^|[\s\-_.])pdu([\s\-_.\d]|$)/i', $host)) {
+            return 'pdu';
+        }
+        if (preg_match('/(^|[\s\-_.])ups([\s\-_.\d]|$)/i', $host)) {
+            return 'ups';
+        }
+        if (str_contains($os, 'pdu') || in_array($os, ['raritan', 'servertech', 'sentry3', 'sentry4', 'aten', 'gude', 'netio', 'geist', 'schleifenbauer'], true)) {
+            return 'pdu';
+        }
+        if (str_contains($hw, 'pdu') || str_contains($hw, 'rack pdu') || str_contains($hw, 'switched rack') || str_contains($hw, 'metered rack')) {
+            return 'pdu';
+        }
+
+        return 'ups';
     }
 
     /**
@@ -804,6 +901,7 @@ class InfraReportService
         $cards = [
             ['label' => 'Devices Down', 'val' => (int) ($curr['devices_down'] ?? 0), 'd' => $delta('devices_down', true), 'bad' => ((int) ($curr['devices_down'] ?? 0)) > 0],
             ['label' => 'Reboots &lt;24h', 'val' => (int) ($curr['devices_warn'] ?? 0), 'd' => $delta('devices_warn', true), 'bad' => false],
+            ['label' => 'Ports Saturated', 'val' => (int) ($curr['port_sat_count'] ?? 0), 'd' => $delta('port_sat_count', true), 'bad' => ((int) ($curr['port_sat_count'] ?? 0)) > 0],
             ['label' => 'Port Errors', 'val' => (int) ($curr['port_errors_count'] ?? 0), 'd' => $delta('port_errors_count', true), 'bad' => ((int) ($curr['port_errors_count'] ?? 0)) > 0],
             ['label' => 'BGP Down/Idle', 'val' => (int) ($curr['bgp_down'] ?? 0), 'd' => $delta('bgp_down', true), 'bad' => ((int) ($curr['bgp_down'] ?? 0)) > 0],
             ['label' => 'OSPF 0-Nbr', 'val' => (int) ($curr['ospf_zero_nbr'] ?? 0), 'd' => $delta('ospf_zero_nbr', true), 'bad' => ((int) ($curr['ospf_zero_nbr'] ?? 0)) > 0],
@@ -990,6 +1088,16 @@ class InfraReportService
             if (! empty($p['topLoad'])) {
                 $parts = array_map(fn ($r) => $this->shortHost($r['hostname'], $stripDomain) . ' (' . $r['pct'] . '%)', $p['topLoad']);
                 $out .= '<p style="font-size:12px;"><strong>Top UPS Load:</strong> ' . $this->e(implode(', ', $parts)) . '</p>';
+            }
+            if (($p['ups_watts_total'] ?? 0) > 0 || ($p['pdu_watts_total'] ?? 0) > 0) {
+                $tierParts = [];
+                if (($p['ups_watts_total'] ?? 0) > 0) {
+                    $tierParts[] = 'UPS Output Total: ' . number_format(((float) $p['ups_watts_total']) / 1000, 2) . ' kW';
+                }
+                if (($p['pdu_watts_total'] ?? 0) > 0) {
+                    $tierParts[] = 'PDU Downstream Measured: ' . number_format(((float) $p['pdu_watts_total']) / 1000, 2) . ' kW';
+                }
+                $out .= '<p style="font-size:12px;"><strong>Electrical Tiers (non-cumulative):</strong> ' . $this->e(implode(' | ', $tierParts)) . '</p>';
             }
             if (! empty($p['topPower'])) {
                 $parts = array_map(fn ($r) => $this->shortHost($r['hostname'], $stripDomain) . ' (' . $r['watts'] . 'W)', $p['topPower']);

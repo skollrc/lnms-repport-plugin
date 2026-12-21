@@ -514,7 +514,8 @@ class ReportGeneratorService
                 $html .= '<td style="text-align:center;">' . $statusBadge . '</td>';
                 $html .= '<td style="text-align:right;color:' . $this->slaColor($d['pct']['30d'] ?? null) . ';">' . $this->formatPct($d['pct']['30d'] ?? null) . '</td>';
                 $html .= '<td style="text-align:right;font-weight:bold;color:' . $this->slaColor($d['pct']['90d'] ?? null) . ';">' . $this->formatPct($d['pct']['90d'] ?? null) . '</td>';
-                $html .= '<td style="text-align:right;">' . number_format((float) $d['downtime_90d_min'], 1) . ' min</td>';
+                $dt90  = ($d['downtime_90d_min'] ?? null) !== null ? (number_format((float) $d['downtime_90d_min'], 1) . ' min') : 'N/A';
+                $html .= '<td style="text-align:right;">' . $dt90 . '</td>';
                 $html .= '</tr>';
             }
             $html .= '</tbody></table>';
@@ -614,9 +615,10 @@ class ReportGeneratorService
 
         if (! empty($kpis)) {
             $lines[] = sprintf(
-                'Summary: Devices Down=%d | Reboots<24h=%d | Port Errors=%d | BGP Down=%d | OSPF 0-Nbr=%d',
+                'Summary: Devices Down=%d | Reboots<24h=%d | Ports Sat=%d | Port Errors=%d | BGP Down=%d | OSPF 0-Nbr=%d',
                 (int) ($kpis['devices_down'] ?? 0),
                 (int) ($kpis['devices_warn'] ?? 0),
+                (int) ($kpis['port_sat_count'] ?? 0),
                 (int) ($kpis['port_errors_count'] ?? 0),
                 (int) ($kpis['bgp_down'] ?? 0),
                 (int) ($kpis['ospf_zero_nbr'] ?? 0)

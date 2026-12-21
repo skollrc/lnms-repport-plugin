@@ -57,7 +57,10 @@ class CriticalAssetService
             return [];
         }
 
-        $stripDomain = trim((string) ($task['strip_domain'] ?? ''));
+        $stripDomain  = trim((string) ($task['strip_domain'] ?? ''));
+        $satThreshold = max(1.0, min(100.0, (float) ($task['port_sat_threshold'] ?? 70)));
+        $satLabel     = rtrim(rtrim(number_format($satThreshold, 1, '.', ''), '0'), '.');
+        $slaWindow    = (string) ($task['sla_window'] ?? '90d');
         $rolesMeta   = self::supportedRoles();
         $slaIndex    = $this->indexSlaDevices($slaData);
         $assets      = [];
@@ -88,7 +91,7 @@ class CriticalAssetService
             $cpu      = $this->queryCpuStats($deviceId);
             $mem      = $this->queryMemoryStats($deviceId);
             $disk     = $this->queryStorageStats($deviceId);
-            $ports    = $this->queryPortStats($deviceId);
+            $ports    = $this->queryPortStats($deviceId, $satThreshold);
             $routing  = $this->queryRoutingStats($deviceId);
             $power    = $this->queryPowerSensorStats($deviceId);
             $alerts   = $this->queryDeviceSensorAlerts($deviceId);
@@ -102,7 +105,7 @@ class CriticalAssetService
                 $alerts[] = "BGP: {$routing['bgp_down']}/{$routing['bgp_total']} peer(s) down/idle";
             }
             if ($ports['sat_count'] > 0) {
-                $alerts[] = "Network: {$ports['sat_count']} link(s) >= 80% util (peak {$ports['peak_port']} @ {$ports['peak_pct']}%)";
+                $alerts[] = "Network: {$ports['sat_count']} link(s) >= {$satLabel}% util (peak {$ports['peak_port']} @ {$ports['peak_pct']}%)";
             }
             if ($disk['crit_count'] > 0) {
                 $alerts[] = "Storage: {$disk['crit_count']} volume(s) >= 90% full (max {$disk['max_pct']}%)";
@@ -125,7 +128,7 @@ class CriticalAssetService
                 'is_up'            => $isUp,
                 'uptime_human'     => $uptimeSec > 0 ? $this->formatDuration($uptimeSec) : 'N/A',
                 'sla'              => $sla,
-                'metrics'          => $this->buildProfileMetrics($profile, $isUp, $uptimeSec, $sla, $cpu, $mem, $disk, $ports, $routing, $wifi, $power, $apps, count($alerts)),
+                'metrics'          => $this->buildProfileMetrics($profile, $isUp, $uptimeSec, $sla, $cpu, $mem, $disk, $ports, $routing, $wifi, $power, $apps, count($alerts), $slaWindow),
                 'alerts'           => array_slice(array_values(array_unique($alerts)), 0, 5),
                 'graph_candidates' => $this->resolveGraphCandidates($deviceId, $profile, $os, $customGraphs),
                 'max_graphs'       => max(1, min(4, (int) ($entry['max_graphs'] ?? 2))),
@@ -177,41 +180,56 @@ class CriticalAssetService
         return 'server';
     }
 
-    private function buildProfileMetrics(string $p, bool $up, int $upSec, array $sla, array $cpu, array $mem, array $disk, array $ports, array $rtg, array $wifi, array $pwr, array $apps, int $nAlerts): array
+    private function buildProfileMetrics(string $p, bool $up, int $upSec, array $sla, array $cpu, array $mem, array $disk, array $ports, array $rtg, array $wifi, array $pwr, array $apps, int $nAlerts, string $slaWin = '90d'): array
     {
-        $s90    = $sla['90d'] ?? $sla['30d'] ?? null;
-        $slaSev = ! $up ? 'crit' : ($s90 === null ? 'info' : ($s90 >= 99.8 ? 'ok' : ($s90 >= 99.0 ? 'warn' : 'crit')));
-        $cpuTxt = $cpu['count'] > 0 ? "{$cpu['avg']}% avg / {$cpu['max']}% max" : 'N/A';
-        $cpuSev = $cpu['count'] === 0 ? 'info' : ($cpu['max'] >= 90 ? 'crit' : ($cpu['max'] >= 80 ? 'warn' : 'ok'));
-        $memTxt = $mem['ram_pct'] !== null ? ($mem['ram_pct'] . '%' . (($mem['swap_pct'] ?? 0) >= 50 ? " (Swap {$mem['swap_pct']}%)" : '')) : 'N/A';
-        $memSev = $mem['ram_pct'] === null ? 'info' : ($mem['ram_pct'] >= 92 ? 'crit' : ($mem['ram_pct'] >= 82 ? 'warn' : 'ok'));
-        $m      = [['label' => 'SLA (90d)', 'value' => $s90 !== null ? number_format($s90, 3) . '%' : 'N/A', 'severity' => $slaSev]];
+        $effWin = $slaWin;
+        $sVal   = $sla[$slaWin] ?? null;
+        if ($sVal === null) {
+            foreach (['90d', '30d', '7d', '24h', '365d'] as $candWin) {
+                if (($sla[$candWin] ?? null) !== null) {
+                    $effWin = $candWin;
+                    $sVal   = $sla[$candWin];
+                    break;
+                }
+            }
+        }
+        $slaSev  = ! $up ? 'crit' : ($sVal === null ? 'info' : ($sVal >= 99.8 ? 'ok' : ($sVal >= 99.0 ? 'warn' : 'crit')));
+        $satThr  = (float) ($ports['sat_threshold'] ?? 70.0);
+        $satLbl  = rtrim(rtrim(number_format($satThr, 1, '.', ''), '0'), '.');
+        $bpsPct  = isset($ports['peak_bps_pct']) ? (float) $ports['peak_bps_pct'] : null;
+        $peakTxt = $ports['peak_bps'] > 0 ? ($this->formatBits((float) $ports['peak_bps']) . ($bpsPct !== null ? " ({$bpsPct}%)" : '')) : '0 bps';
+        $peakSev = $bpsPct === null ? 'info' : ($bpsPct >= min(100.0, $satThr + 15.0) ? 'crit' : ($bpsPct >= $satThr ? 'warn' : 'ok'));
+        $cpuTxt  = $cpu['count'] > 0 ? "{$cpu['avg']}% avg / {$cpu['max']}% max" : 'N/A';
+        $cpuSev  = $cpu['count'] === 0 ? 'info' : ($cpu['max'] >= 90 ? 'crit' : ($cpu['max'] >= 80 ? 'warn' : 'ok'));
+        $memTxt  = $mem['ram_pct'] !== null ? ($mem['ram_pct'] . '%' . (($mem['swap_pct'] ?? 0) >= 50 ? " (Swap {$mem['swap_pct']}%)" : '')) : 'N/A';
+        $memSev  = $mem['ram_pct'] === null ? 'info' : ($mem['ram_pct'] >= 92 ? 'crit' : ($mem['ram_pct'] >= 82 ? 'warn' : 'ok'));
+        $m       = [['label' => "SLA ({$effWin})", 'value' => $sVal !== null ? number_format((float) $sVal, 3) . '%' : 'N/A', 'severity' => $slaSev]];
 
         if ($p === 'firewall') {
             $m[] = ['label' => 'CPU Load', 'value' => $cpuTxt, 'severity' => $cpuSev];
             $m[] = ['label' => 'Memory', 'value' => $memTxt, 'severity' => $memSev];
             $m[] = ['label' => 'Active Links', 'value' => "{$ports['up']}/{$ports['total']} UP" . ($ports['err_count'] > 0 ? " ({$ports['err_count']} err)" : ''), 'severity' => $ports['err_count'] > 0 ? 'warn' : 'ok'];
-            $m[] = ['label' => 'Peak Link', 'value' => $ports['peak_bps'] > 0 ? ($this->formatBits($ports['peak_bps']) . " ({$ports['peak_pct']}%)") : '0 bps', 'severity' => $ports['peak_pct'] >= 85 ? 'crit' : ($ports['peak_pct'] >= 70 ? 'warn' : 'ok')];
+            $m[] = ['label' => 'Peak Link', 'value' => $peakTxt, 'severity' => $peakSev];
             $m[] = ($rtg['bgp_total'] > 0 || $rtg['ospf_nbrs'] > 0)
                 ? ['label' => 'Routing Peers', 'value' => "BGP {$rtg['bgp_est']}/{$rtg['bgp_total']} | OSPF {$rtg['ospf_nbrs']}", 'severity' => $rtg['bgp_down'] > 0 ? 'crit' : 'ok']
                 : ['label' => 'HW / HA Health', 'value' => $nAlerts === 0 ? 'Nominal' : "{$nAlerts} alert(s)", 'severity' => $nAlerts === 0 ? 'ok' : 'crit'];
         } elseif ($p === 'network') {
             $m[] = ['label' => 'Ports Status', 'value' => "{$ports['up']} / {$ports['total']} UP", 'severity' => 'info'];
-            $m[] = ['label' => 'Sat >=80% / Err', 'value' => "{$ports['sat_count']} sat | {$ports['err_count']} err", 'severity' => $ports['sat_count'] > 0 ? 'crit' : ($ports['err_count'] > 0 ? 'warn' : 'ok')];
-            $m[] = ['label' => 'Hottest Port', 'value' => $ports['peak_port'] !== '' ? "{$ports['peak_port']} ({$ports['peak_pct']}%)" : 'Nominal', 'severity' => $ports['peak_pct'] >= 90 ? 'crit' : ($ports['peak_pct'] >= 80 ? 'warn' : 'ok')];
+            $m[] = ['label' => "Sat >={$satLbl}% / Err", 'value' => "{$ports['sat_count']} sat | {$ports['err_count']} err", 'severity' => $ports['sat_count'] > 0 ? 'crit' : ($ports['err_count'] > 0 ? 'warn' : 'ok')];
+            $m[] = ['label' => 'Hottest Port', 'value' => $ports['peak_port'] !== '' ? "{$ports['peak_port']} ({$ports['peak_pct']}%)" : 'Nominal', 'severity' => $ports['peak_pct'] >= min(100.0, $satThr + 10.0) ? 'crit' : ($ports['peak_pct'] >= $satThr ? 'warn' : 'ok')];
             $m[] = ['label' => 'BGP / OSPF', 'value' => ($rtg['bgp_total'] > 0 || $rtg['ospf_nbrs'] > 0) ? "BGP {$rtg['bgp_est']}/{$rtg['bgp_total']} | OSPF {$rtg['ospf_nbrs']}" : 'L2 / Static', 'severity' => $rtg['bgp_down'] > 0 ? 'crit' : 'ok'];
             $m[] = ['label' => 'CPU / Memory', 'value' => ($cpu['count'] > 0 ? "{$cpu['max']}% CPU" : 'N/A') . ' | ' . ($mem['ram_pct'] !== null ? "{$mem['ram_pct']}% RAM" : 'N/A'), 'severity' => ($cpu['max'] >= 85 || ($mem['ram_pct'] ?? 0) >= 90) ? 'warn' : 'ok'];
         } elseif ($p === 'wireless') {
             $m[] = ['label' => 'Managed APs', 'value' => $wifi['ap_count'] !== null ? (string) (int) round($wifi['ap_count']) : 'N/A', 'severity' => ($wifi['ap_count'] ?? 0) > 0 ? 'ok' : 'warn'];
             $m[] = ['label' => 'Wireless Clients', 'value' => $wifi['clients'] !== null ? (string) (int) round($wifi['clients']) : 'N/A', 'severity' => 'info'];
-            $m[] = ['label' => 'Uplink Traffic', 'value' => $ports['peak_bps'] > 0 ? $this->formatBits($ports['peak_bps']) : 'N/A', 'severity' => $ports['peak_pct'] >= 85 ? 'warn' : 'ok'];
+            $m[] = ['label' => 'Uplink Traffic', 'value' => $ports['peak_bps'] > 0 ? $peakTxt : 'N/A', 'severity' => ($bpsPct !== null && $bpsPct >= $satThr) ? 'warn' : 'ok'];
             $m[] = ['label' => 'CPU Load', 'value' => $cpuTxt, 'severity' => $cpuSev];
             $m[] = ['label' => 'Memory', 'value' => $memTxt, 'severity' => $memSev];
         } elseif ($p === 'storage') {
             $sv  = strlen($disk['max_descr']) > 18 ? substr($disk['max_descr'], 0, 17) . '…' : $disk['max_descr'];
             $m[] = ['label' => 'Volumes / Pools', 'value' => "{$disk['count']} total" . ($disk['crit_count'] > 0 ? " ({$disk['crit_count']} >=90%)" : ''), 'severity' => $disk['crit_count'] > 0 ? 'crit' : 'ok'];
             $m[] = ['label' => 'Fullest Volume', 'value' => $disk['count'] > 0 ? "{$disk['max_pct']}% ({$sv})" : 'N/A', 'severity' => $disk['max_pct'] >= 95 ? 'crit' : ($disk['max_pct'] >= 85 ? 'warn' : 'ok')];
-            $m[] = ['label' => 'SAN Throughput', 'value' => $ports['peak_bps'] > 0 ? $this->formatBits($ports['peak_bps']) : "{$ports['up']}/{$ports['total']} links", 'severity' => $ports['peak_pct'] >= 85 ? 'warn' : 'ok'];
+            $m[] = ['label' => 'SAN Throughput', 'value' => $ports['peak_bps'] > 0 ? $peakTxt : "{$ports['up']}/{$ports['total']} links", 'severity' => ($bpsPct !== null && $bpsPct >= $satThr) ? 'warn' : 'ok'];
             $m[] = ['label' => 'Disk / Repl. State', 'value' => $nAlerts === 0 ? 'Healthy' : "{$nAlerts} critical alert(s)", 'severity' => $nAlerts === 0 ? 'ok' : 'crit'];
             $m[] = ['label' => 'Controller CPU', 'value' => $cpuTxt, 'severity' => $cpuSev];
         } elseif ($p === 'power') {
@@ -227,7 +245,7 @@ class CriticalAssetService
             $m[] = ['label' => 'CPU Load', 'value' => $cpuTxt, 'severity' => $cpuSev];
             $m[] = ['label' => 'Memory', 'value' => $memTxt, 'severity' => $memSev];
             $m[] = ['label' => 'Fullest Disk', 'value' => $disk['count'] > 0 ? "{$disk['max_pct']}% ({$sv})" : 'N/A', 'severity' => $disk['max_pct'] >= 92 ? 'crit' : ($disk['max_pct'] >= 85 ? 'warn' : 'ok')];
-            $m[] = ['label' => 'Network Traffic', 'value' => $ports['peak_bps'] > 0 ? $this->formatBits($ports['peak_bps']) : "{$ports['up']}/{$ports['total']} UP", 'severity' => $ports['peak_pct'] >= 85 ? 'warn' : 'ok'];
+            $m[] = ['label' => 'Network Traffic', 'value' => $ports['peak_bps'] > 0 ? $peakTxt : "{$ports['up']}/{$ports['total']} UP", 'severity' => ($bpsPct !== null && $bpsPct >= $satThr) ? 'warn' : 'ok'];
             $m[] = ['label' => 'Monitored Apps', 'value' => ! empty($apps) ? implode(', ', array_slice($apps, 0, 3)) : ($upSec > 0 ? 'Up ' . $this->formatDuration($upSec) : 'None'), 'severity' => 'info'];
         }
         return $m;

@@ -118,7 +118,7 @@ class PdfReportService
         $bgpD  = (int) ($kpis['bgp_down'] ?? 0);
         $ospf0 = (int) ($kpis['ospf_zero_nbr'] ?? 0);
         $slaG  = ($kpis['sla_global'] ?? null) !== null ? number_format((float) $kpis['sla_global'], 3) . '%' : 'N/A';
-        $watts = array_sum(array_map(static fn ($pw) => (float) ($pw['watts'] ?? 0), $power['topPower'] ?? []));
+        $watts = $this->resolvePowerTotals($power)['primary_watts'];
         $kwTxt = $watts > 0 ? number_format($watts / 1000, 1) . ' kW' : 'N/A';
 
         $h  = '<!DOCTYPE html><html><body style="margin:0;padding:16px;background:#f1f5f9;font-family:Segoe UI,Arial,sans-serif;color:#0f172a;">';
@@ -254,19 +254,31 @@ class PdfReportService
 
     private function renderVisualGrid(array $fleet, array $power, array $health, array $portErr, array $portSat, array $routing, array $secWifi, string $strip): string
     {
-        $pal      = ['#0284c7', '#0ea5e9', '#38bdf8', '#6366f1', '#94a3b8'];
-        $topPower = $power['topPower'] ?? [];
+        $pal          = ['#0284c7', '#0ea5e9', '#38bdf8', '#6366f1', '#94a3b8'];
+        $topPower     = $power['topPower'] ?? [];
+        $pwrInfo      = $this->resolvePowerTotals($power);
+        $primaryItems = $pwrInfo['primary_items'];
 
-        if (! empty($topPower)) {
-            $totW = array_sum(array_map(static fn ($p) => max(0.0, (float) ($p['watts'] ?? 0)), $topPower));
-            $slices = []; $otherW = 0.0;
-            foreach ($topPower as $i => $p) {
-                $w = max(0.0, (float) ($p['watts'] ?? 0));
-                if ($i < 4) $slices[] = ['label' => $this->trunc($this->shortHost((string) ($p['hostname'] ?? ''), $strip), 18), 'value' => $w, 'color' => $pal[$i], 'display' => $w >= 1000 ? number_format($w / 1000, 2) . ' kW' : round($w) . ' W'];
-                else $otherW += $w;
+        if ($pwrInfo['primary_watts'] > 0.0 && $primaryItems !== []) {
+            $totW   = $pwrInfo['primary_watts'];
+            $slices = [];
+            $topSum = 0.0;
+            foreach (array_slice($primaryItems, 0, 4) as $i => $p) {
+                $w        = max(0.0, (float) ($p['watts'] ?? 0));
+                $topSum  += $w;
+                $slices[] = ['label' => $this->trunc($this->shortHost((string) ($p['hostname'] ?? ''), $strip), 18), 'value' => $w, 'color' => $pal[$i], 'display' => $w >= 1000 ? number_format($w / 1000, 2) . ' kW' : round($w) . ' W'];
             }
-            if ($otherW > 0) $slices[] = ['label' => 'Other (' . (count($topPower) - 4) . ' units)', 'value' => $otherW, 'color' => '#94a3b8', 'display' => number_format($otherW / 1000, 2) . ' kW'];
-            $donutL = $this->charts->renderDonutCardHtml('Electrical Power Breakdown (Top 10)', number_format($totW / 1000, 2) . ' kW', 'cumulative active draw', $slices);
+            $otherW   = max(0.0, $totW - $topSum);
+            $tierCnt  = (int) ($pwrInfo['primary_tier'] === 'pdu' ? ($power['pdu_count'] ?? count($primaryItems)) : ($power['ups_count'] ?? count($primaryItems)));
+            $remUnits = max(1, $tierCnt - 4);
+            if ($otherW >= 1.0 && $tierCnt > 4) {
+                $slices[] = ['label' => 'Other (' . $remUnits . ' units)', 'value' => $otherW, 'color' => '#94a3b8', 'display' => $otherW >= 1000 ? number_format($otherW / 1000, 2) . ' kW' : round($otherW) . ' W'];
+            }
+            $dTitle = $pwrInfo['primary_tier'] === 'pdu' ? 'PDU Power Breakdown' : 'UPS Power Breakdown (Upstream)';
+            $dSub   = ($pwrInfo['primary_tier'] === 'ups' && $pwrInfo['pdu_watts'] > 0.0)
+                ? ('UPS draw | PDU: ' . number_format($pwrInfo['pdu_watts'] / 1000, 2) . ' kW')
+                : ($pwrInfo['primary_tier'] === 'pdu' ? 'PDU active draw' : 'UPS output draw');
+            $donutL = $this->charts->renderDonutCardHtml($dTitle, number_format($totW / 1000, 2) . ' kW', $dSub, $slices);
         } else {
             $slices = []; $totD = 0;
             foreach (array_slice($fleet['by_type'] ?? [], 0, 5) as $i => $bt) {
@@ -278,7 +290,7 @@ class PdfReportService
 
         $anom = [
             ['label' => 'Storage Volumes',  'value' => count($health['disks'] ?? []),                                    'color' => '#d97706'],
-            ['label' => 'Network Sat/Err',  'value' => count($portSat['items'] ?? []) + count($portErr['items'] ?? []),  'color' => '#0284c7'],
+            ['label' => 'Network Sat/Err',  'value' => (int) ($portSat['total'] ?? count($portSat['items'] ?? [])) + (int) ($portErr['total'] ?? count($portErr['items'] ?? [])), 'color' => '#0284c7'],
             ['label' => 'HW / Optical SFP', 'value' => count($health['states'] ?? []) + count($health['optics'] ?? []),  'color' => '#dc2626'],
             ['label' => 'Compute CPU/RAM',  'value' => count($health['cpuHigh'] ?? []) + count($health['memHigh'] ?? []),'color' => '#7c3aed'],
             ['label' => 'Power & Routing',  'value' => count($power['alerts'] ?? []) + (int) ($routing['bgp']['down'] ?? 0) + (int) ($routing['ospf']['zero_nbr'] ?? 0), 'color' => '#059669'],
@@ -332,7 +344,9 @@ class PdfReportService
         $hot = array_slice($portSat['items'] ?? [], 0, 3); $wifi = $secWifi['wireless'] ?? []; $apps = $secWifi['apps'] ?? [];
         if (empty($hot) && empty($wifi) && empty($apps)) return '';
 
-        $l = '<div class="strip-card"><div class="strip-ttl">Hottest Network Uplinks</div>';
+        $pollRaw = trim((string) ($portSat['polled_at'] ?? ''));
+        $pollTag = $pollRaw !== '' ? (' (SNMP ' . substr($pollRaw, -8, 5) . ')') : '';
+        $l = '<div class="strip-card"><div class="strip-ttl">Hottest Network Uplinks' . $this->e($pollTag) . '</div>';
         if (empty($hot)) {
             $l .= '<div style="font-size:8.5px;color:#64748b;">No interface above saturation threshold.</div>';
         } else {
@@ -420,17 +434,24 @@ class PdfReportService
     {
         $out = '';
         if (! empty($task['include_port_saturation']) && ! empty($portSat['items'])) {
-            $out .= '<div class="sec-title">Network Capacity &amp; Interface Anomalies</div><div class="sub-title">High-Utilization Interfaces (' . count($portSat['items']) . ')</div>';
+            $satTot  = (int) ($portSat['total'] ?? count($portSat['items']));
+            $pollAt  = trim((string) ($portSat['polled_at'] ?? ''));
+            $pollTxt = $pollAt !== '' ? (' &bull; SNMP Poll ' . $this->e($pollAt)) : ' &bull; Latest SNMP Poll';
+            $out .= '<div class="sec-title">Network Capacity &amp; Interface Anomalies</div><div class="sub-title">High-Utilization Interfaces (' . $satTot . $pollTxt . ')</div>';
             $out .= '<table class="tbl"><thead><tr><th>Device</th><th>Interface</th><th>Speed</th><th width="16%">Inbound %</th><th width="16%">Outbound %</th><th>Description</th></tr></thead><tbody>';
             foreach ($portSat['items'] as $r) {
                 $out .= '<tr><td><strong>' . $this->e($this->shortHost((string) ($r['hostname'] ?? ''), $strip)) . '</strong></td><td>' . $this->e((string) ($r['port_name'] ?? '')) . '</td><td style="white-space:nowrap;">' . $this->e($this->fmtSpeed($r['speed'] ?? '')) . '</td><td>' . $this->charts->renderInlineGaugeHtml((float) ($r['in_pct'] ?? 0)) . '</td><td>' . $this->charts->renderInlineGaugeHtml((float) ($r['out_pct'] ?? 0)) . '</td><td style="color:#475569;">' . $this->e($this->trunc((string) ($r['description'] ?? ''), 34)) . '</td></tr>';
             }
             $out .= '</tbody></table>';
+            if ($satTot > count($portSat['items'])) {
+                $out .= '<div style="font-size:8px;color:#64748b;margin:-4px 0 6px 0;">+ ' . ($satTot - count($portSat['items'])) . ' additional saturated interface(s) above threshold.</div>';
+            }
         }
 
         if (! empty($task['include_port_errors']) && ! empty($portErr['items'])) {
+            $errTot = (int) ($portErr['total'] ?? count($portErr['items']));
             if ($out === '') $out .= '<div class="sec-title">Network Capacity &amp; Interface Anomalies</div>';
-            $out .= '<div class="sub-title">Active Interface Errors (' . count($portErr['items']) . ')</div>';
+            $out .= '<div class="sub-title">Active Interface Errors (' . $errTot . ')</div>';
             $out .= '<table class="tbl"><thead><tr><th>Device</th><th>Port</th><th>Speed</th><th>Traffic In / Out</th><th>Err In</th><th>Err Out</th><th>Description</th></tr></thead><tbody>';
             foreach ($portErr['items'] as $r) {
                 $out .= '<tr><td><strong>' . $this->e($this->shortHost((string) ($r['hostname'] ?? ''), $strip)) . '</strong></td><td>' . $this->e((string) ($r['port_name'] ?? '')) . '</td><td>' . $this->e($this->fmtSpeed($r['speed'] ?? '')) . '</td><td>' . $this->e($this->fmtBits($r['in_bps'] ?? 0)) . ' / ' . $this->e($this->fmtBits($r['out_bps'] ?? 0)) . '</td><td style="font-weight:bold;color:' . ((float) ($r['in_errors_rate'] ?? 0) > 0 ? '#dc2626' : '#64748b') . ';">' . $this->e($this->fmtEps($r['in_errors_rate'] ?? 0)) . '</td><td style="font-weight:bold;color:' . ((float) ($r['out_errors_rate'] ?? 0) > 0 ? '#dc2626' : '#64748b') . ';">' . $this->e($this->fmtEps($r['out_errors_rate'] ?? 0)) . '</td><td style="color:#475569;">' . $this->e($this->trunc((string) ($r['description'] ?? ''), 30)) . '</td></tr>';
@@ -527,7 +548,7 @@ class PdfReportService
 
     private function renderSlaSection(array $slaData, string $win, int $worstLim, string $freq, string $strip): string
     {
-        $g = $slaData['global'] ?? []; $focus = $g[$win] ?? $g['90d'] ?? null; $isDaily = ($freq === 'daily');
+        $g = $slaData['global'] ?? []; $focus = $g[$win] ?? null; $isDaily = ($freq === 'daily');
         $h = '<div class="sec-title">IT Infrastructure SLA &amp; Availability (' . (int) ($slaData['device_count'] ?? 0) . ' Prod Devices: ' . (int) ($slaData['up_count'] ?? 0) . ' Up / ' . (int) ($slaData['down_count'] ?? 0) . ' Down)</div>';
         $h .= '<table class="tbl avoid-break" style="text-align:center;"><thead><tr><th style="text-align:center;">Focus (' . $this->e($win) . ')</th><th style="text-align:center;">24h</th><th style="text-align:center;">7d</th><th style="text-align:center;">30d</th><th style="text-align:center;">90d</th><th style="text-align:center;">365d</th></tr></thead><tbody><tr style="font-size:11px;font-weight:bold;">';
         $h .= '<td style="color:' . $this->slaCol($focus) . ';">' . $this->fmtPct($focus) . '</td>';
@@ -545,13 +566,21 @@ class PdfReportService
         }
 
         $worst = array_slice($slaData['devices'] ?? [], 0, $isDaily ? min($worstLim, 12) : $worstLim);
-        $worst = array_values(array_filter($worst, static fn ($d) => (($d['pct'][$win] ?? $d['pct']['90d'] ?? 100.0) < ($isDaily ? 99.85 : 99.999)) || ((int) ($d['status'] ?? 1) === 0)));
+        $worst = array_values(array_filter($worst, static function (array $d) use ($win, $isDaily): bool {
+            if ((int) ($d['status'] ?? 1) === 0) {
+                return true;
+            }
+            $val = $d['pct'][$win] ?? $d['pct']['90d'] ?? $d['pct']['30d'] ?? null;
+            return $val !== null && (float) $val < ($isDaily ? 99.85 : 99.999);
+        }));
         if (! empty($worst)) {
             $h .= '<div class="sub-title">Lowest Availability Devices (Top ' . count($worst) . ($isDaily ? ' Degraded < 99.85%' : '') . ')</div>';
             $h .= '<table class="tbl"><thead><tr><th>Device</th><th>Type / OS</th><th style="text-align:center;">Status</th><th style="text-align:right;">30d</th><th width="20%">90d SLA</th><th style="text-align:right;">90d Outage</th></tr></thead><tbody>';
             foreach ($worst as $d) {
-                $up = ((int) ($d['status'] ?? 1) === 1);
-                $h .= '<tr><td><strong>' . $this->e($this->shortHost((string) ($d['hostname'] ?? ''), $strip)) . '</strong></td><td>' . $this->e(((string) ($d['type'] ?? '')) . ' / ' . ((string) ($d['os'] ?? ''))) . '</td><td style="text-align:center;"><span class="badge" style="background:' . ($up ? '#16a34a' : '#dc2626') . ';">' . ($up ? 'UP' : 'DOWN') . '</span></td><td style="text-align:right;color:' . $this->slaCol($d['pct']['30d'] ?? null) . ';">' . $this->fmtPct($d['pct']['30d'] ?? null) . '</td><td>' . $this->charts->renderInlineGaugeHtml((float) ($d['pct']['90d'] ?? 100.0), null, true) . '</td><td style="text-align:right;">' . number_format((float) ($d['downtime_90d_min'] ?? 0), 1) . ' min</td></tr>';
+                $up        = ((int) ($d['status'] ?? 1) === 1);
+                $sla90Cell = ($d['pct']['90d'] ?? null) !== null ? $this->charts->renderInlineGaugeHtml((float) $d['pct']['90d'], null, true) : '<span style="color:#94a3b8;font-size:8.5px;">N/A</span>';
+                $out90Cell = ($d['downtime_90d_min'] ?? null) !== null ? (number_format((float) $d['downtime_90d_min'], 1) . ' min') : '<span style="color:#94a3b8;">N/A</span>';
+                $h        .= '<tr><td><strong>' . $this->e($this->shortHost((string) ($d['hostname'] ?? ''), $strip)) . '</strong></td><td>' . $this->e(((string) ($d['type'] ?? '')) . ' / ' . ((string) ($d['os'] ?? ''))) . '</td><td style="text-align:center;"><span class="badge" style="background:' . ($up ? '#16a34a' : '#dc2626') . ';">' . ($up ? 'UP' : 'DOWN') . '</span></td><td style="text-align:right;color:' . $this->slaCol($d['pct']['30d'] ?? null) . ';">' . $this->fmtPct($d['pct']['30d'] ?? null) . '</td><td>' . $sla90Cell . '</td><td style="text-align:right;">' . $out90Cell . '</td></tr>';
             }
             $h .= '</tbody></table>';
         }

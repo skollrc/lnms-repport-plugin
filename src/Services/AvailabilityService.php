@@ -183,28 +183,31 @@ class AvailabilityService
                 $downCount++;
             }
 
-            $intervals = $outagesByDevice[$dId] ?? [];
-            $pct = [];
+            $intervals     = $outagesByDevice[$dId] ?? [];
+            $canUseOutages = $hasOutagesTable && (($lastPolledMap[$dId] ?? 0) > 0 || $intervals !== [] || isset($precomputedMap[$dId]));
+            $pct           = [];
 
             foreach (['24h' => 86400, '7d' => 604800, '30d' => 2592000, '365d' => 31536000] as $key => $secs) {
                 if (isset($precomputedMap[$dId][$key])) {
                     $pct[$key] = $precomputedMap[$dId][$key];
-                } elseif ($hasOutagesTable) {
+                } elseif ($canUseOutages) {
                     $pct[$key] = $this->computeWindowAvailability($intervals, $now - $secs, $now, $inserted);
                 } else {
-                    $pct[$key] = $isUp ? 100.0 : 0.0;
+                    $pct[$key] = null;
                 }
             }
 
-            if ($hasOutagesTable) {
+            if (isset($precomputedMap[$dId]['90d'])) {
+                $pct['90d'] = $precomputedMap[$dId]['90d'];
+            } elseif ($canUseOutages) {
                 $pct['90d'] = $this->computeWindowAvailability($intervals, $window90Start, $now, $inserted);
             } else {
-                $pct['90d'] = $pct['30d'] ?? ($isUp ? 100.0 : 0.0);
+                $pct['90d'] = null;
             }
 
-            $downtime90Min = $hasOutagesTable
+            $downtime90Min = $canUseOutages
                 ? round($this->computeWindowDowntimeSeconds($intervals, $window90Start, $now) / 60.0, 1)
-                : round(((100.0 - (float) $pct['90d']) / 100.0) * 90 * 1440, 1);
+                : null;
 
             foreach ($pct as $k => $v) {
                 if ($v !== null) {
@@ -254,8 +257,8 @@ class AvailabilityService
         }
 
         usort($deviceRows, static function (array $a, array $b): int {
-            $va = $a['pct']['90d'] ?? 999.0;
-            $vb = $b['pct']['90d'] ?? 999.0;
+            $va = $a['pct']['90d'] ?? $a['pct']['30d'] ?? $a['pct']['24h'] ?? 999.0;
+            $vb = $b['pct']['90d'] ?? $b['pct']['30d'] ?? $b['pct']['24h'] ?? 999.0;
             if ($va === $vb) {
                 return strcmp($a['hostname'], $b['hostname']);
             }
