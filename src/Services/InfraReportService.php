@@ -12,7 +12,7 @@ class InfraReportService
     /**
      * Extract compact KPIs stored alongside each archived HTML snapshot.
      */
-    public function extractKpis(array $task, ?array $slaSummary = null): array
+    public function extractKpis(array $task, ?array $slaSummary = null, array $portSat = []): array
     {
         $fleet   = $this->getDeviceSummaryByType($task);
         $ports   = $this->getPortErrors($task, 100);

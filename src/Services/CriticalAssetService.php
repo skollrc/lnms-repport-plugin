@@ -416,36 +416,78 @@ class CriticalAssetService
         return $res;
     }
 
-    private function queryPortStats(int $id): array
+    private function queryPortStats(int $id, float $satThreshold = 70.0): array
     {
-        $res = ['total' => 0, 'up' => 0, 'sat_count' => 0, 'err_count' => 0, 'peak_pct' => 0.0, 'peak_port' => '', 'peak_bps' => 0.0];
+        $satThreshold = max(1.0, min(100.0, $satThreshold));
+        $res = [
+            'total'         => 0,
+            'up'            => 0,
+            'sat_count'     => 0,
+            'sat_threshold' => $satThreshold,
+            'err_count'     => 0,
+            'peak_pct'      => 0.0,
+            'peak_port'     => '',
+            'peak_port_bps' => 0.0,
+            'peak_bps'      => 0.0,
+            'peak_bps_port' => '',
+            'peak_bps_pct'  => null,
+        ];
         try {
             if (Schema::hasTable('ports')) {
                 $q = DB::table('ports')->where('device_id', $id);
-                if (Schema::hasColumn('ports', 'deleted')) $q->where('deleted', 0);
-                if (Schema::hasColumn('ports', 'disabled')) $q->where('disabled', 0);
+                if (Schema::hasColumn('ports', 'deleted')) {
+                    $q->where('deleted', 0);
+                }
+                if (Schema::hasColumn('ports', 'disabled')) {
+                    $q->where('disabled', 0);
+                }
+                if (Schema::hasColumn('ports', 'ignore')) {
+                    $q->where('ignore', 0);
+                }
                 foreach ($q->get() as $p) {
                     $res['total']++;
                     $up = strtolower((string) ($p->ifOperStatus ?? '')) === 'up';
-                    if ($up) $res['up']++;
-                    if ((float) ($p->ifInErrors_delta ?? 0) > 0 || (float) ($p->ifOutErrors_delta ?? 0) > 0) $res['err_count']++;
+                    if ($up) {
+                        $res['up']++;
+                    }
+                    if ((float) ($p->ifInErrors_delta ?? 0) > 0 || (float) ($p->ifOutErrors_delta ?? 0) > 0) {
+                        $res['err_count']++;
+                    }
+                    if (! $up) {
+                        continue;
+                    }
+                    $pName = (string) ($p->ifName ?: $p->ifDescr ?: '');
+                    if ($pName !== '' && preg_match('/^(lo\d*|loopback|vl(an)?\d+|bvi|irb|null|tun(nel)?|tap|veth|docker|br-|virbr|sit|gre|svi|unrouted)/i', $pName)) {
+                        continue;
+                    }
                     $bps = max(0.0, (float) ($p->ifInOctets_rate ?? 0) * 8.0, (float) ($p->ifOutOctets_rate ?? 0) * 8.0);
-                    if ($bps > $res['peak_bps']) $res['peak_bps'] = $bps;
                     $spd = (float) ($p->ifSpeed ?? 0);
-                    if ($up && $spd > 0) {
-                        $pct = round(($bps / $spd) * 100.0, 1);
-                        if ($pct <= 150.0) {
-                            if ($pct >= 80.0) $res['sat_count']++;
-                            if ($pct > $res['peak_pct']) {
-                                $res['peak_pct']  = $pct;
-                                $res['peak_port'] = (string) ($p->ifName ?: $p->ifDescr ?: '');
-                            }
+                    $pct = null;
+                    if ($spd > 0) {
+                        $rawPct = ($bps / $spd) * 100.0;
+                        if ($rawPct > InfraReportService::MAX_VALID_PORT_UTIL_PCT) {
+                            continue;
                         }
+                        $pct = round($rawPct, 1);
+                        if ($pct >= $satThreshold) {
+                            $res['sat_count']++;
+                        }
+                        if ($pct > $res['peak_pct'] || ($pct === $res['peak_pct'] && $bps > $res['peak_port_bps'])) {
+                            $res['peak_pct']      = $pct;
+                            $res['peak_port']     = $pName;
+                            $res['peak_port_bps'] = $bps;
+                        }
+                    }
+                    if ($bps > $res['peak_bps']) {
+                        $res['peak_bps']      = $bps;
+                        $res['peak_bps_port'] = $pName;
+                        $res['peak_bps_pct']  = $pct;
                     }
                 }
             }
         } catch (\Throwable) {
         }
+
         return $res;
     }
 

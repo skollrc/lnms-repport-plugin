@@ -193,30 +193,142 @@ class PdfReportService
             . '<td style="padding:10px 14px;text-align:right;font-size:8.5px;color:#cbd5e1;white-space:nowrap;"><div><strong>Generated:</strong> ' . $this->e($genAt) . '</div><div style="margin-top:2px;color:#94a3b8;">Window: ' . $this->e($from) . ' &rarr; ' . $this->e($to) . '</div></td></tr></table>';
     }
 
+    /**
+     * @return array{primary_watts: float, primary_tier: string, ups_watts: float, pdu_watts: float, primary_items: list<array<mixed, mixed>>}
+     */
+    private function resolvePowerTotals(array $power): array
+    {
+        if (isset($power['primary_watts'], $power['ups_watts_total'], $power['pdu_watts_total'])) {
+            $tier  = (string) ($power['primary_tier'] ?? 'ups');
+            $items = $tier === 'pdu'
+                ? ($power['topPduPower'] ?? $power['topPower'] ?? [])
+                : ($power['topUpsPower'] ?? $power['topPower'] ?? []);
+            $cleanItems = [];
+            if (is_array($items)) {
+                foreach ($items as $it) {
+                    if (is_array($it)) {
+                        $cleanItems[] = $it;
+                    }
+                }
+            }
+
+            return [
+                'primary_watts' => (float) $power['primary_watts'],
+                'primary_tier'  => $tier,
+                'ups_watts'     => (float) $power['ups_watts_total'],
+                'pdu_watts'     => (float) $power['pdu_watts_total'],
+                'primary_items' => $cleanItems,
+            ];
+        }
+
+        $upsW   = 0.0;
+        $pduW   = 0.0;
+        $upsIt  = [];
+        $pduIt  = [];
+        $rawTop = is_array($power['topPower'] ?? null) ? $power['topPower'] : [];
+        foreach ($rawTop as $pw) {
+            if (! is_array($pw)) {
+                continue;
+            }
+            $w = max(0.0, (float) ($pw['watts'] ?? 0));
+            if ($w <= 0.0) {
+                continue;
+            }
+            $h     = strtolower((string) ($pw['hostname'] ?? ''));
+            $isPdu = (($pw['tier'] ?? '') === 'pdu') || (bool) preg_match('/(^|[\s\-_.])pdu([\s\-_.\d]|$)/i', $h);
+            if ($isPdu) {
+                $pduW   += $w;
+                $pduIt[] = $pw;
+            } else {
+                $upsW   += $w;
+                $upsIt[] = $pw;
+            }
+        }
+        $tier = $upsW > 0.0 ? 'ups' : ($pduW > 0.0 ? 'pdu' : 'ups');
+
+        return [
+            'primary_watts' => $tier === 'ups' ? $upsW : $pduW,
+            'primary_tier'  => $tier,
+            'ups_watts'     => $upsW,
+            'pdu_watts'     => $pduW,
+            'primary_items' => $tier === 'ups' ? $upsIt : $pduIt,
+        ];
+    }
+
+    private function resolveSlaDisplay(array $task, array $kpis, ?array $slaData, int $down): string
+    {
+        $reqWin = (string) ($task['sla_window'] ?? '90d');
+        $global = ($slaData !== null && is_array($slaData['global'] ?? null)) ? $slaData['global'] : [];
+
+        if (($global[$reqWin] ?? null) !== null) {
+            return 'SLA ' . $reqWin . ': ' . number_format((float) $global[$reqWin], 3) . '%';
+        }
+        if ($global === [] && ($kpis['sla_global'] ?? null) !== null && (($kpis['sla_window'] ?? $reqWin) === $reqWin)) {
+            return 'SLA ' . $reqWin . ': ' . number_format((float) $kpis['sla_global'], 3) . '%';
+        }
+        foreach (['90d', '30d', '7d', '24h', '365d'] as $fbWin) {
+            if ($fbWin !== $reqWin && ($global[$fbWin] ?? null) !== null) {
+                return 'SLA ' . $reqWin . ': N/A (' . $fbWin . ': ' . number_format((float) $global[$fbWin], 3) . '%)';
+            }
+        }
+
+        return $slaData !== null ? ('SLA ' . $reqWin . ': N/A') : ($down > 0 ? "{$down} device(s) DOWN" : 'All monitored UP');
+    }
+
+    private function pairDeltaTag(string $lblA, int $curA, ?int $prevA, string $lblB, int $curB, ?int $prevB): string
+    {
+        $parts = [];
+        foreach ([[$lblA, $curA, $prevA], [$lblB, $curB, $prevB]] as [$lbl, $cur, $prv]) {
+            if ($prv === null) {
+                continue;
+            }
+            $diff    = $cur - $prv;
+            $col     = $diff === 0 ? '#64748b' : ($diff > 0 ? '#dc2626' : '#16a34a');
+            $txt     = $diff === 0 ? '=' : ($diff > 0 ? '+' . $diff : (string) $diff);
+            $parts[] = '<span style="color:' . $col . ';">' . $this->e($lbl) . ' ' . $txt . '</span>';
+        }
+        if ($parts === []) {
+            return '';
+        }
+
+        return '<div style="font-size:7.5px;font-weight:bold;margin-top:1px;line-height:1.15;">&Delta; ' . implode(' &bull; ', $parts) . '</div>';
+    }
+
     private function renderKpiStrip(array $task, array $kpis, ?array $prev, ?array $slaData, array $portSat, array $health, array $power): string
     {
         $tot    = (int) ($kpis['devices_total'] ?? ($slaData['device_count'] ?? 0));
         $down   = (int) ($kpis['devices_down'] ?? ($slaData['down_count'] ?? 0));
         $up     = (int) ($kpis['devices_up'] ?? max(0, $tot - $down));
         $pErr   = (int) ($kpis['port_errors_count'] ?? 0);
-        $satCnt = count($portSat['items'] ?? []);
+        $satCnt = (int) ($portSat['total'] ?? ($kpis['port_sat_count'] ?? count($portSat['items'] ?? [])));
         $bgpD   = (int) ($kpis['bgp_down'] ?? 0);
         $ospf0  = (int) ($kpis['ospf_zero_nbr'] ?? 0);
-        $slaWin = (string) ($task['sla_window'] ?? '90d');
-        $slaVal = $slaData['global'][$slaWin] ?? $slaData['global']['24h'] ?? ($kpis['sla_global'] ?? null);
-        $slaSub = $slaVal !== null ? ('SLA ' . $slaWin . ': ' . number_format((float) $slaVal, 3) . '%') : ($down > 0 ? "{$down} device(s) DOWN" : 'All monitored UP');
+        $slaSub = $this->resolveSlaDisplay($task, $kpis, $slaData, $down);
 
-        $watts  = array_sum(array_map(static fn ($pw) => (float) ($pw['watts'] ?? 0), $power['topPower'] ?? []));
+        $pwrInfo = $this->resolvePowerTotals($power);
+        $watts   = $pwrInfo['primary_watts'];
+        $pduSub  = ($pwrInfo['primary_tier'] === 'ups' && $pwrInfo['pdu_watts'] > 0.0)
+            ? ('PDU: ' . number_format($pwrInfo['pdu_watts'] / 1000, 1) . ' kW')
+            : '';
         $pAlr   = count($power['alerts'] ?? []);
         $pwrVal = $watts > 0 ? number_format($watts / 1000, 1) . ' kW' : ($pAlr > 0 ? "{$pAlr} Alert(s)" : 'Nominal');
+        $pwrSub = $pAlr > 0
+            ? ("{$pAlr} alert(s)" . ($pduSub !== '' ? " | {$pduSub}" : ''))
+            : (($pwrInfo['primary_tier'] === 'pdu' ? 'PDU active draw' : 'UPS output draw') . ($pduSub !== '' ? " ({$pduSub})" : ''));
         $sysC   = count($health['states'] ?? []) + count($health['cpuHigh'] ?? []) + count($health['memHigh'] ?? []) + count($health['optics'] ?? []);
         $dskC   = count($health['disks'] ?? []);
 
+        $prevDown = ($prev !== null && isset($prev['devices_down'])) ? (int) $prev['devices_down'] : null;
+        $prevSat  = ($prev !== null && isset($prev['port_sat_count'])) ? (int) $prev['port_sat_count'] : null;
+        $prevErr  = ($prev !== null && isset($prev['port_errors_count'])) ? (int) $prev['port_errors_count'] : null;
+        $prevBgp  = ($prev !== null && isset($prev['bgp_down'])) ? (int) $prev['bgp_down'] : null;
+        $prevOspf = ($prev !== null && isset($prev['ospf_zero_nbr'])) ? (int) $prev['ospf_zero_nbr'] : null;
+
         $cards = [
-            ['FLEET STATUS', "{$up} / {$tot}", $this->deltaTag($down, $prev['devices_down'] ?? null), $slaSub, $down > 0 ? '#dc2626' : '#16a34a', $down > 0 ? '#fef2f2' : '#f0fdf4'],
-            ['POWER & UPS', $pwrVal, '', $pAlr > 0 ? "{$pAlr} UPS/Power alert(s)" : 'Top-10 active draw', $pAlr > 0 ? '#d97706' : '#0284c7', $pAlr > 0 ? '#fffbeb' : '#f0f9ff'],
-            ['LINKS SAT / ERR', "{$satCnt} sat / {$pErr} err", $this->deltaTag($pErr, $prev['port_errors_count'] ?? null), 'Util >= ' . (int) ($task['port_sat_threshold'] ?? 70) . '% & EPS > 0', ($satCnt + $pErr) > 0 ? '#d97706' : '#16a34a', ($satCnt + $pErr) > 0 ? '#fffbeb' : '#f0fdf4'],
-            ['CORE ROUTING', "{$bgpD} BGP / {$ospf0} OSPF", $this->deltaTag($bgpD, $prev['bgp_down'] ?? null), 'Peers down / 0-neighbor', ($bgpD + $ospf0) > 0 ? '#dc2626' : '#16a34a', ($bgpD + $ospf0) > 0 ? '#fef2f2' : '#f0fdf4'],
+            ['FLEET STATUS', "{$up} / {$tot}", $this->deltaTag($down, $prevDown), $slaSub, $down > 0 ? '#dc2626' : '#16a34a', $down > 0 ? '#fef2f2' : '#f0fdf4'],
+            ['POWER & UPS', $pwrVal, '', $pwrSub, $pAlr > 0 ? '#d97706' : '#0284c7', $pAlr > 0 ? '#fffbeb' : '#f0f9ff'],
+            ['LINKS SAT / ERR', "{$satCnt} sat / {$pErr} err", $this->pairDeltaTag('sat', $satCnt, $prevSat, 'err', $pErr, $prevErr), 'Util >= ' . (int) ($task['port_sat_threshold'] ?? 70) . '% & EPS > 0', ($satCnt + $pErr) > 0 ? '#d97706' : '#16a34a', ($satCnt + $pErr) > 0 ? '#fffbeb' : '#f0fdf4'],
+            ['CORE ROUTING', "{$bgpD} BGP / {$ospf0} OSPF", $this->pairDeltaTag('BGP', $bgpD, $prevBgp, 'OSPF', $ospf0, $prevOspf), 'Peers down / 0-neighbor', ($bgpD + $ospf0) > 0 ? '#dc2626' : '#16a34a', ($bgpD + $ospf0) > 0 ? '#fef2f2' : '#f0fdf4'],
             ['SYSTEM & SAN', ($sysC + $dskC) . ' Alerts', '', "{$sysC} HW/CPU/SFP | {$dskC} Disks", $sysC > 0 ? '#dc2626' : ($dskC > 0 ? '#d97706' : '#16a34a'), ($sysC + $dskC) > 0 ? '#fef2f2' : '#f0fdf4'],
         ];
 

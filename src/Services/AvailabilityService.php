@@ -197,9 +197,7 @@ class AvailabilityService
                 }
             }
 
-            if (isset($precomputedMap[$dId]['90d'])) {
-                $pct['90d'] = $precomputedMap[$dId]['90d'];
-            } elseif ($canUseOutages) {
+            if ($canUseOutages) {
                 $pct['90d'] = $this->computeWindowAvailability($intervals, $window90Start, $now, $inserted);
             } else {
                 $pct['90d'] = null;
